@@ -2171,7 +2171,7 @@ dependencies = [
 
 [[package]]
 name = "ghostty-vt-sys"
-version = "0.20.5"
+version = "0.21.0"
 dependencies = [
  "base64",
  "bindgen",
@@ -5475,7 +5475,7 @@ dependencies = [
 
 [[package]]
 name = "runner-app"
-version = "0.20.5"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -5539,6 +5539,7 @@ dependencies = [
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
  "tree-sitter-yaml",
+ "ttf-parser",
  "unicode-segmentation",
  "unicode-width",
  "url",
@@ -5550,7 +5551,7 @@ dependencies = [
 
 [[package]]
 name = "runner-cli"
-version = "0.20.5"
+version = "0.21.0"
 dependencies = [
  "chrono",
  "clap",
@@ -5571,7 +5572,7 @@ dependencies = [
 
 [[package]]
 name = "runner-core"
-version = "0.20.5"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -5602,7 +5603,7 @@ dependencies = [
 
 [[package]]
 name = "runner-daemon"
-version = "0.20.5"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -5645,7 +5646,7 @@ dependencies = [
 
 [[package]]
 name = "runner-terminal"
-version = "0.20.5"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "base64",
