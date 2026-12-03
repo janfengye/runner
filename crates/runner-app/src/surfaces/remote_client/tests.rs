@@ -209,11 +209,19 @@ impl Fake {
     }
 
     pub(crate) fn set_overview(&self, data: Overview) {
+        self.set_computer_overview("host", data);
+    }
+
+    pub(crate) fn set_computer_overview(&self, computer: &str, data: Overview) {
         *self.overview.lock().unwrap() = data.clone();
         self.emit(
             "remote/overview",
-            serde_json::json!({"computer":"host", "overview":data}),
+            serde_json::json!({"computer":computer, "overview":data}),
         );
+    }
+
+    pub(crate) fn add_computer(&self, computer: Computer) {
+        self.computers.lock().unwrap().push(computer);
     }
     fn client(self: &Arc<Self>) -> DaemonClient {
         DaemonClient::new(self.clone())
@@ -519,6 +527,14 @@ pub(crate) fn choose_host(
     cx: &mut Context<NativeRoot>,
 ) {
     root.choose_computer(computers()[1].clone(), false, window, cx);
+}
+pub(crate) fn choose_computer_for_test(
+    computer: Computer,
+    root: &mut NativeRoot,
+    window: &mut Window,
+    cx: &mut Context<NativeRoot>,
+) {
+    root.choose_computer(computer, false, window, cx);
 }
 pub(crate) fn choose_unpaired_host(
     fake: &Fake,
@@ -1384,6 +1400,7 @@ fn shared_remote_sidebar_controls_do_not_open_local_creation_or_change_local_sta
         .unwrap();
     let mut visual = VisualTestContext::from_window(window.into(), &cx);
     for selector in [
+        "SIDEBAR_NEW_TAB",
         "SIDEBAR_WORKSPACE_NEW_TAB",
         "SIDEBAR_WORKSPACE:workspace-role",
         "SIDEBAR_WORKSPACE:workspace-crew",
@@ -4426,7 +4443,9 @@ fn remote_windows_do_not_suppress_local_notifications_and_clicks_open_local_wind
                 .workspace()
                 .unwrap()
                 .sidebar
-                .update(cx, |sidebar, cx| sidebar.toggle_active_only(cx));
+                .update(cx, |sidebar, cx| {
+                    sidebar.cycle_sidebar_view(cx);
+                });
         })
         .unwrap();
     visual.run_until_parked();
@@ -4518,13 +4537,17 @@ fn remote_windows_do_not_suppress_local_notifications_and_clicks_open_local_wind
                 .unwrap()
                 .terminals
                 .contains_key("s"));
-            assert!(root
-                .remote_client
-                .workspace()
-                .unwrap()
-                .sidebar
-                .read(cx)
-                .active_only(cx));
+            assert_eq!(
+                root.remote_client
+                    .workspace()
+                    .unwrap()
+                    .sidebar
+                    .read(cx)
+                    .sidebar_selection(cx),
+                crate::app_settings::SidebarSelection::View(
+                    crate::app_settings::PresetKind::Active
+                )
+            );
         })
         .unwrap();
     assert_eq!(fake.cancels.load(Ordering::SeqCst), cancels_before);
@@ -4575,13 +4598,17 @@ fn remote_windows_do_not_suppress_local_notifications_and_clicks_open_local_wind
                 .unwrap()
                 .terminals
                 .contains_key("s"));
-            assert!(root
-                .remote_client
-                .workspace()
-                .unwrap()
-                .sidebar
-                .read(cx)
-                .active_only(cx));
+            assert_eq!(
+                root.remote_client
+                    .workspace()
+                    .unwrap()
+                    .sidebar
+                    .read(cx)
+                    .sidebar_selection(cx),
+                crate::app_settings::SidebarSelection::View(
+                    crate::app_settings::PresetKind::Active
+                )
+            );
         })
         .unwrap();
     assert_eq!(fake.cancels.load(Ordering::SeqCst), cancels_before);
@@ -5658,7 +5685,11 @@ fn switching_computers_restores_each_hosts_saved_sidebar_view() {
     clients.update(&mut cx, |clients, cx| clients.refresh(cx));
     store.update(&mut cx, |store, _| {
         let settings = &mut store.settings;
-        settings.sidebar_active_only = true;
+        settings
+            .sidebar
+            .select(crate::app_settings::SidebarSelection::View(
+                crate::app_settings::PresetKind::Active,
+            ));
         settings
             .sidebar_collapsed_projects
             .insert("local-project".into());
@@ -5674,7 +5705,10 @@ fn switching_computers_restores_each_hosts_saved_sidebar_view() {
     cx.run_until_parked();
     let view = |settings: &AppSettings| {
         (
-            settings.sidebar_active_only,
+            settings.sidebar.current
+                == crate::app_settings::SidebarSelection::View(
+                    crate::app_settings::PresetKind::Active,
+                ),
             settings.sidebar_collapsed_projects.clone(),
             settings.sidebar_collapsed_active_groups.clone(),
             settings.sidebar_projects_open,
@@ -5733,7 +5767,7 @@ fn switching_computers_restores_each_hosts_saved_sidebar_view() {
             .unwrap()
             .sidebar_collapsed_link_groups
             .insert("remote-tab".into());
-        sidebar.toggle_active_only(cx);
+        sidebar.cycle_sidebar_view(cx);
     });
     visual.run_until_parked();
     let group = visual.debug_bounds("ACTIVE_GROUP_TOGGLE agents").unwrap();
@@ -5777,10 +5811,15 @@ fn switching_computers_restores_each_hosts_saved_sidebar_view() {
         cx.notify();
     });
     cx.run_until_parked();
-    sidebar(&cx).update(&mut cx, |sidebar, cx| sidebar.toggle_active_only(cx));
+    sidebar(&cx).update(&mut cx, |sidebar, cx| {
+        sidebar.cycle_sidebar_view(cx);
+    });
     let other_view = remote_view(&cx);
     let saved = store.read_with(&cx, |store, _| store.settings.remote_sidebars.clone());
-    assert!(saved["other"].active_only);
+    assert_eq!(
+        saved["other"].current,
+        crate::app_settings::SidebarSelection::View(crate::app_settings::PresetKind::Active)
+    );
     assert_eq!(saved["host"].collapsed_projects, remembered.1);
     assert_eq!(saved["other"].collapsed_projects, other_view.1);
     assert_ne!(saved["host"], saved["other"]);
@@ -5789,7 +5828,9 @@ fn switching_computers_restores_each_hosts_saved_sidebar_view() {
     visit(&mut cx, other);
     assert_eq!(remote_view(&cx), other_view);
     visit(&mut cx, computers()[1].clone());
-    sidebar(&cx).update(&mut cx, |sidebar, cx| sidebar.toggle_active_only(cx));
+    sidebar(&cx).update(&mut cx, |sidebar, cx| {
+        sidebar.cycle_sidebar_view(cx);
+    });
     visit(&mut cx, computers()[0].clone());
     visit(&mut cx, computers()[1].clone());
     let mut show_all = remembered.clone();
@@ -5815,7 +5856,9 @@ fn switching_computers_restores_each_hosts_saved_sidebar_view() {
                 .workspace()
                 .unwrap()
                 .sidebar
-                .update(cx, |sidebar, cx| sidebar.toggle_active_only(cx));
+                .update(cx, |sidebar, cx| {
+                    sidebar.cycle_sidebar_view(cx);
+                });
         })
         .unwrap();
     cx.run_until_parked();
@@ -5900,7 +5943,10 @@ fn first_remote_overview_seeds_only_empty_projects_once() {
             ["empty".into(), "pinned-only".into()].into()
         );
         assert!(saved.projects_open && saved.chats_open);
-        assert!(!saved.active_only);
+        assert_eq!(
+            saved.current,
+            crate::app_settings::SidebarSelection::View(crate::app_settings::PresetKind::Projects)
+        );
         assert!(saved.collapsed_active_groups.is_empty() && saved.collapsed_link_groups.is_empty());
 
         let mut visual = VisualTestContext::from_window(window.into(), &cx);
@@ -5975,7 +6021,7 @@ fn remote_sidebar_waits_for_the_seed_before_persisting_initial_window_views() {
                                     let settings = sidebar.remote_settings.as_mut().unwrap();
                                     settings.sidebar_projects_open = false;
                                     settings.sidebar_chats_open = false;
-                                    sidebar.toggle_active_only(cx);
+                                    sidebar.cycle_sidebar_view(cx);
                                 },
                             );
                         }
@@ -6012,7 +6058,13 @@ fn remote_sidebar_waits_for_the_seed_before_persisting_initial_window_views() {
                     let remote = root.remote_client.workspace().unwrap();
                     assert_ne!(remote.front_page.target, target);
                     let settings = remote.sidebar.read(cx).remote_settings.as_ref().unwrap();
-                    assert_eq!(settings.sidebar_active_only, window_count == 1);
+                    let expected =
+                        crate::app_settings::SidebarSelection::View(if window_count == 1 {
+                            crate::app_settings::PresetKind::Active
+                        } else {
+                            crate::app_settings::PresetKind::Projects
+                        });
+                    assert_eq!(settings.sidebar.current, expected);
                     assert_eq!(settings.sidebar_projects_open, window_count != 1);
                     assert_eq!(settings.sidebar_chats_open, window_count != 1);
                 })
@@ -6025,7 +6077,14 @@ fn remote_sidebar_waits_for_the_seed_before_persisting_initial_window_views() {
             store.settings.remote_sidebars["host"].clone()
         });
         assert_eq!(saved.collapsed_projects, ["p".into()].into());
-        assert_eq!(saved.active_only, window_count == 1);
+        assert_eq!(
+            saved.current,
+            crate::app_settings::SidebarSelection::View(if window_count == 1 {
+                crate::app_settings::PresetKind::Active
+            } else {
+                crate::app_settings::PresetKind::Projects
+            })
+        );
         assert_eq!(saved.projects_open, window_count != 1);
         assert_eq!(saved.chats_open, window_count != 1);
         for window in &windows {
@@ -6049,14 +6108,16 @@ fn remote_sidebar_waits_for_the_seed_before_persisting_initial_window_views() {
                     .workspace()
                     .unwrap()
                     .sidebar
-                    .update(cx, |sidebar, cx| sidebar.toggle_active_only(cx));
+                    .update(cx, |sidebar, cx| {
+                        sidebar.cycle_sidebar_view(cx);
+                    });
             })
             .unwrap();
         let changed = store.read_with(&cx, |store, _| {
             store.settings.remote_sidebars["host"].clone()
         });
         assert_eq!(changed.collapsed_projects, saved.collapsed_projects);
-        assert_eq!(changed.active_only, !saved.active_only);
+        assert_ne!(changed.current, saved.current);
     }
 }
 
@@ -6094,7 +6155,7 @@ fn remote_sidebar_view_survives_a_fresh_store_loading_the_settings_file() {
                         .insert("remote-tab".into());
                     settings.sidebar_projects_open = false;
                     settings.sidebar_chats_open = false;
-                    sidebar.toggle_active_only(cx);
+                    sidebar.cycle_sidebar_view(cx);
                 });
         })
         .unwrap();
@@ -6834,7 +6895,11 @@ fn remote_resume_and_pane_shortcuts_use_the_remote_layout_with_local_start_saved
             local.focused_pane_id = "local-a".into();
             let row = serde_json::from_value(serde_json::json!({"id":"local-tab","parent_id":null,"position":0,"type":"tab","name":"Local tab","ref_id":null,"layout":local.serialize().unwrap(),"pinned_position":null,"last_completed_at":null,"last_viewed_at":null,"created_at":"2026-10-23T00:00:00Z"})).unwrap();
             root.tabs = TabSet::from_rows(&[row]);
-            root.route = if saved_start { AppRoute::Chat } else { AppRoute::Roles };
+            root.route = if saved_start {
+                AppRoute::Chat
+            } else {
+                AppRoute::RoleDetail("role".into())
+            };
             if saved_start { root.tabs.clear_active(); }
             root.choose_computer(computers()[1].clone(), false, window, cx);
         })
@@ -6877,7 +6942,7 @@ fn remote_resume_and_pane_shortcuts_use_the_remote_layout_with_local_start_saved
                     if saved_start {
                         AppRoute::Chat
                     } else {
-                        AppRoute::Roles
+                        AppRoute::RoleDetail("role".into())
                     }
                 );
                 assert_eq!(root.tabs.active().is_none(), saved_start);
@@ -6918,7 +6983,11 @@ fn remote_split_shortcuts_use_target_focus_with_no_or_disjoint_local_tabs() {
                     local.focused_pane_id = "local-only-pane".into();
                     let row = serde_json::from_value(serde_json::json!({"id":"local-tab","parent_id":null,"position":0,"type":"tab","name":"Local tab","ref_id":null,"layout":local.serialize().unwrap(),"pinned_position":null,"last_completed_at":null,"last_viewed_at":null,"created_at":"2026-10-23T00:00:00Z"})).unwrap();
                     root.tabs = TabSet::from_rows(&[row]);
-                    root.route = if saved_start { AppRoute::Chat } else { AppRoute::Roles };
+                    root.route = if saved_start {
+                AppRoute::Chat
+            } else {
+                AppRoute::RoleDetail("role".into())
+            };
                     if saved_start { root.tabs.clear_active(); }
                     choose_host(root, window, cx);
                 }).unwrap();
@@ -6970,7 +7039,7 @@ fn remote_split_shortcuts_use_target_focus_with_no_or_disjoint_local_tabs() {
                             if saved_start {
                                 AppRoute::Chat
                             } else {
-                                AppRoute::Roles
+                                AppRoute::RoleDetail("role".into())
                             }
                         );
                     })
@@ -7362,6 +7431,7 @@ pub(crate) fn library_catalog(count: usize) -> serde_json::Value {
 
 #[test]
 fn remote_libraries_show_host_rows_without_management_or_local_requests() {
+    use crate::app_settings::SidebarSelection;
     let _theme = crate::theme_snapshot::ThemeGuard::new();
     let temp = tempfile::tempdir().unwrap();
     let mut cx = TestAppContext::single();
@@ -7370,7 +7440,7 @@ fn remote_libraries_show_host_rows_without_management_or_local_requests() {
     let window = add_window(&mut cx, &store, temp.path(), "remote-libraries");
     window
         .update(&mut cx, |root, window, cx| {
-            root.open_roles(window, cx);
+            root.select_sidebar_view(SidebarSelection::Roles, window, cx);
         })
         .unwrap();
     cx.run_until_parked();
@@ -7387,45 +7457,62 @@ fn remote_libraries_show_host_rows_without_management_or_local_requests() {
     fake.local_requests.lock().unwrap().clear();
     fake.action_requests.lock().unwrap().clear();
     fake.queue_result("catalog", Ok(library_catalog(2)));
-    let role_entry = visual
-        .debug_bounds("SIDEBAR_WORKSPACE:workspace-role")
-        .unwrap();
+    let switcher = visual.debug_bounds("SIDEBAR_VIEW_SWITCHER").unwrap();
+    visual.simulate_click(switcher.center(), Default::default());
+    visual.run_until_parked();
+    let role_entry = visual.debug_bounds("SIDEBAR_SWITCHER_TEAM:roles").unwrap();
     visual.simulate_click(role_entry.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("ROLE_ROW:host-role-0").is_some());
-    assert!(visual.debug_bounds("ROLE_ROW:host-role-1").is_some());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_REMOTE_STRIP").is_some());
     assert!(visual
-        .debug_bounds("ROLE_TABLE_CELL Model host-model")
+        .debug_bounds("SIDEBAR_ROLE_ROW:host-role-0")
         .is_some());
-    for selector in ["NEW_ROLE", "EMPTY_NEW_ROLE", "NEW_CREW", "EMPTY_NEW_CREW"] {
+    assert!(visual
+        .debug_bounds("SIDEBAR_ROLE_ROW:host-role-1")
+        .is_some());
+    for selector in [
+        "SIDEBAR_TEAM_ADD",
+        "SIDEBAR_TEAM_EMPTY_NEW",
+        "SIDEBAR_TEAM_EMPTY_IMPORT",
+    ] {
         assert!(visual.debug_bounds(selector).is_none(), "{selector}");
     }
-    let row = visual.debug_bounds("ROLE_ROW:host-role-0").unwrap();
+    let row = visual.debug_bounds("SIDEBAR_ROLE_ROW:host-role-0").unwrap();
     visual.simulate_click(row.center(), Default::default());
     visual.run_until_parked();
+    assert!(visual.debug_bounds("REMOTE_ROLE_DETAIL").is_some());
     window
         .read_with(&visual, |root, _| {
             assert!(root.start_chat_modal.is_none());
             assert_eq!(root.route, original_route);
-            assert!(root.remote_client.workspace().unwrap().active == Some(Item::Roles));
+            assert!(
+                root.remote_client.workspace().unwrap().active
+                    == Some(Item::RoleDetail("host-role-0".into()))
+            );
         })
         .unwrap();
     fake.queue_result("catalog", Ok(library_catalog(2)));
-    let crew_entry = visual
-        .debug_bounds("SIDEBAR_WORKSPACE:workspace-crew")
-        .unwrap();
+    let switcher = visual.debug_bounds("SIDEBAR_VIEW_SWITCHER").unwrap();
+    visual.simulate_click(switcher.center(), Default::default());
+    visual.run_until_parked();
+    let crew_entry = visual.debug_bounds("SIDEBAR_SWITCHER_TEAM:crews").unwrap();
     visual.simulate_click(crew_entry.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("CREW_ROW:host-crew").is_some());
-    assert!(visual.debug_bounds("NEW_CREW").is_none());
-    let row = visual.debug_bounds("CREW_ROW:host-crew").unwrap();
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_REMOTE_STRIP").is_some());
+    assert!(visual.debug_bounds("SIDEBAR_CREW_ROW:host-crew").is_some());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_ADD").is_none());
+    let row = visual.debug_bounds("SIDEBAR_CREW_ROW:host-crew").unwrap();
     visual.simulate_click(row.center(), Default::default());
     visual.run_until_parked();
+    assert!(visual.debug_bounds("REMOTE_CREW_DETAIL").is_some());
     window
         .read_with(&visual, |root, _| {
             assert!(!root.launcher_page_visible());
             assert_eq!(root.route, original_route);
-            assert!(root.remote_client.workspace().unwrap().active == Some(Item::Crews));
+            assert!(
+                root.remote_client.workspace().unwrap().active
+                    == Some(Item::CrewDetail("host-crew".into()))
+            );
         })
         .unwrap();
     assert!(fake.local_requests.lock().unwrap().is_empty());
@@ -7447,11 +7534,13 @@ fn remote_libraries_show_host_rows_without_management_or_local_requests() {
             assert_eq!(root.route, original_route);
         })
         .unwrap();
-    assert!(visual.debug_bounds("NEW_ROLE").is_some());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_REMOTE_STRIP").is_none());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_ADD").is_some());
 }
 
 #[test]
 fn remote_libraries_require_catalog_and_gate_launch_actions_separately() {
+    use crate::app_settings::SidebarSelection;
     let _theme = crate::theme_snapshot::ThemeGuard::new();
     for catalog in [false, true] {
         let temp = tempfile::tempdir().unwrap();
@@ -7466,35 +7555,46 @@ fn remote_libraries_require_catalog_and_gate_launch_actions_separately() {
             .unwrap();
         cx.run_until_parked();
         let mut visual = VisualTestContext::from_window(window.into(), &cx);
+        let switcher = visual.debug_bounds("SIDEBAR_VIEW_SWITCHER").unwrap();
+        visual.simulate_click(switcher.center(), Default::default());
+        visual.run_until_parked();
         assert_eq!(
-            visual
-                .debug_bounds("SIDEBAR_WORKSPACE:workspace-role")
-                .is_some(),
+            visual.debug_bounds("SIDEBAR_SWITCHER_TEAM:roles").is_some(),
             catalog
         );
         assert_eq!(
-            visual
-                .debug_bounds("SIDEBAR_WORKSPACE:workspace-crew")
-                .is_some(),
+            visual.debug_bounds("SIDEBAR_SWITCHER_TEAM:crews").is_some(),
             catalog
         );
-        assert!(visual.debug_bounds("SIDEBAR_WORKSPACE_NEW_TAB").is_none());
+        assert!(visual.debug_bounds("SIDEBAR_NEW_TAB").is_none());
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
         fake.queue_result("catalog", Ok(library_catalog(2)));
         window
-            .update(&mut visual, |root, window, cx| root.open_roles(window, cx))
+            .update(&mut visual, |root, window, cx| {
+                root.select_sidebar_view(SidebarSelection::Roles, window, cx);
+                root.open_remote_role_detail("host-role-0".into(), window, cx);
+            })
             .unwrap();
         visual.run_until_parked();
         assert_eq!(
-            visual.debug_bounds("ROLE_ROW:host-role-0").is_some(),
+            visual
+                .debug_bounds("SIDEBAR_ROLE_ROW:host-role-0")
+                .is_some(),
             catalog
         );
-        assert!(visual.debug_bounds("ROLE_ROW_CHAT:host-role-0").is_none());
+        assert_eq!(visual.debug_bounds("REMOTE_ROLE_DETAIL").is_some(), catalog);
+        assert!(visual.debug_bounds("REMOTE_ROLE_CHAT").is_none());
         fake.queue_result("catalog", Ok(library_catalog(2)));
         window
-            .update(&mut visual, |root, window, cx| root.open_crews(window, cx))
+            .update(&mut visual, |root, window, cx| {
+                root.select_sidebar_view(SidebarSelection::Crews, window, cx);
+                root.open_remote_crew_detail("host-crew".into(), window, cx);
+            })
             .unwrap();
         visual.run_until_parked();
-        assert!(visual.debug_bounds("CREW_ROW_START:host-crew").is_none());
+        assert_eq!(visual.debug_bounds("REMOTE_CREW_DETAIL").is_some(), catalog);
+        assert!(visual.debug_bounds("REMOTE_CREW_START").is_none());
         assert!(action_trace(&fake, "startChat").is_empty());
         assert!(action_trace(&fake, "startMission").is_empty());
     }
@@ -7518,20 +7618,24 @@ fn remote_libraries_render_on_the_work_card_not_the_island_area() {
     crate::theme_snapshot::assert_fill_color(&mut visual, "APP_CONTENT_COLUMN", None);
     fake.queue_result("catalog", Ok(library_catalog(2)));
     window
-        .update(&mut visual, |root, window, cx| root.open_roles(window, cx))
+        .update(&mut visual, |root, window, cx| {
+            root.open_remote_role_detail("host-role-0".into(), window, cx)
+        })
         .unwrap();
     visual.run_until_parked();
-    assert!(visual.debug_bounds("ROLE_ROW:host-role-0").is_some());
+    assert!(visual.debug_bounds("REMOTE_ROLE_DETAIL").is_some());
     crate::theme_snapshot::assert_fill_color(
         &mut visual,
         "APP_CONTENT_COLUMN",
         Some(crate::theme::bg()),
     );
-    fake.queue_result("catalog", Ok(library_catalog(2)));
     window
-        .update(&mut visual, |root, window, cx| root.open_crews(window, cx))
+        .update(&mut visual, |root, window, cx| {
+            root.open_remote_crew_detail("host-crew".into(), window, cx)
+        })
         .unwrap();
     visual.run_until_parked();
+    assert!(visual.debug_bounds("REMOTE_CREW_DETAIL").is_some());
     crate::theme_snapshot::assert_fill_color(
         &mut visual,
         "APP_CONTENT_COLUMN",
@@ -7541,6 +7645,7 @@ fn remote_libraries_render_on_the_work_card_not_the_island_area() {
 
 #[test]
 fn remote_libraries_filter_page_and_refresh_errors_without_local_preferences() {
+    use crate::app_settings::SidebarSelection;
     let _theme = crate::theme_snapshot::ThemeGuard::new();
     let temp = tempfile::tempdir().unwrap();
     let mut cx = TestAppContext::single();
@@ -7562,27 +7667,46 @@ fn remote_libraries_filter_page_and_refresh_errors_without_local_preferences() {
     let mut visual = VisualTestContext::from_window(window.into(), &cx);
     fake.queue_result("catalog", Err(ClientError::msg("host catalog unavailable")));
     window
-        .update(&mut visual, |root, window, cx| root.open_roles(window, cx))
+        .update(&mut visual, |root, window, cx| {
+            root.select_sidebar_view(SidebarSelection::Roles, window, cx)
+        })
         .unwrap();
     visual.run_until_parked();
-    assert!(visual.debug_bounds("PAGINATED_LIST_ERROR").is_some());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_ERROR").is_some());
     fake.queue_result("catalog", Ok(library_catalog(25)));
-    let refresh = visual.debug_bounds("REMOTE_LIBRARY_REFRESH").unwrap();
-    visual.simulate_click(refresh.center(), Default::default());
+    let retry = visual.debug_bounds("SIDEBAR_TEAM_RETRY").unwrap();
+    visual.simulate_click(retry.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("PAGINATED_LIST_ERROR").is_none());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_ERROR").is_none());
+    assert!(visual
+        .debug_bounds("SIDEBAR_ROLE_ROW:host-role-0")
+        .is_some());
+    assert!(visual
+        .debug_bounds("SIDEBAR_ROLE_ROW:host-role-10")
+        .is_none());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_LOAD_MORE").is_some());
     window
-        .update(&mut visual, |root, _, cx| root.set_role_page_size(10, cx))
+        .update(&mut visual, |root, _, cx| root.load_more_roles(cx))
         .unwrap();
     visual.run_until_parked();
-    assert!(visual.debug_bounds("ROLE_ROW:host-role-0").is_some());
-    assert!(visual.debug_bounds("ROLE_ROW:host-role-10").is_none());
+    assert!(visual
+        .debug_bounds("SIDEBAR_ROLE_ROW:host-role-0")
+        .is_some());
+    assert!(visual
+        .debug_bounds("SIDEBAR_ROLE_ROW:host-role-10")
+        .is_some());
+    assert!(visual
+        .debug_bounds("SIDEBAR_ROLE_ROW:host-role-20")
+        .is_none());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_LOAD_MORE").is_some());
     window
-        .update(&mut visual, |root, _, cx| root.set_role_page(2, cx))
+        .update(&mut visual, |root, _, cx| root.load_more_roles(cx))
         .unwrap();
     visual.run_until_parked();
-    assert!(visual.debug_bounds("ROLE_ROW:host-role-0").is_none());
-    assert!(visual.debug_bounds("ROLE_ROW:host-role-10").is_some());
+    assert!(visual
+        .debug_bounds("SIDEBAR_ROLE_ROW:host-role-20")
+        .is_some());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_LOAD_MORE").is_none());
     let reads = action_trace(&fake, "catalog").len();
     window
         .update(&mut visual, |root, _, cx| {
@@ -7590,8 +7714,12 @@ fn remote_libraries_filter_page_and_refresh_errors_without_local_preferences() {
         })
         .unwrap();
     visual.run_until_parked();
-    assert!(visual.debug_bounds("ROLE_ROW:host-role-24").is_some());
-    assert!(visual.debug_bounds("ROLE_ROW:host-role-10").is_none());
+    assert!(visual
+        .debug_bounds("SIDEBAR_ROLE_ROW:host-role-24")
+        .is_some());
+    assert!(visual
+        .debug_bounds("SIDEBAR_ROLE_ROW:host-role-20")
+        .is_none());
     assert_eq!(action_trace(&fake, "catalog").len(), reads);
     assert_eq!(
         store.read_with(&visual, |store, _| (
@@ -7602,7 +7730,9 @@ fn remote_libraries_filter_page_and_refresh_errors_without_local_preferences() {
     );
     fake.queue_result("catalog", Ok(library_catalog(2)));
     window
-        .update(&mut visual, |root, window, cx| root.open_crews(window, cx))
+        .update(&mut visual, |root, window, cx| {
+            root.select_sidebar_view(SidebarSelection::Crews, window, cx)
+        })
         .unwrap();
     visual.run_until_parked();
     window
@@ -7611,20 +7741,87 @@ fn remote_libraries_filter_page_and_refresh_errors_without_local_preferences() {
         })
         .unwrap();
     visual.run_until_parked();
-    assert!(visual.debug_bounds("CREW_ROW:host-crew").is_some());
+    assert!(visual.debug_bounds("SIDEBAR_CREW_ROW:host-crew").is_some());
     fake.queue_result("catalog", Ok(library_catalog(0)));
     window
         .update(&mut visual, |root, _, cx| {
-            root.remote_client.refresh_remote_library(cx)
+            root.set_crew_query(String::new(), cx);
+            root.remote_client.refresh_remote_library(cx);
         })
         .unwrap();
     visual.run_until_parked();
-    assert!(visual.debug_bounds("CREW_ROW:host-crew").is_none());
-    assert!(visual.debug_bounds("EMPTY_NEW_CREW").is_none());
+    assert!(visual.debug_bounds("SIDEBAR_CREW_ROW:host-crew").is_none());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_EMPTY").is_some());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_EMPTY_NEW").is_none());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_ADD").is_none());
+}
+
+#[test]
+fn remote_team_view_revalidates_on_reentry_and_empty_refresh_on_same_connection() {
+    use crate::app_settings::{PresetKind, SidebarSelection};
+
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, fake, _) = fixture(&mut cx, temp.path());
+    enable_front_page(&fake);
+    let window = add_window(&mut cx, &store, temp.path(), "remote-empty-refresh");
+    window
+        .update(&mut cx, |root, window, cx| {
+            root.choose_computer(computers()[1].clone(), false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+
+    // 1. Host initially returns an empty catalog -> empty card shows Refresh and no +.
+    fake.queue_result("catalog", Ok(library_catalog(0)));
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.select_sidebar_view(SidebarSelection::Roles, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_EMPTY").is_some());
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_ADD").is_none());
+    let refresh = visual
+        .debug_bounds("SIDEBAR_TEAM_RETRY")
+        .expect("empty remote team list must expose a refresh action");
+
+    // 2. Host adds roles on the same connection -> clicking Refresh loads them.
+    fake.queue_result("catalog", Ok(library_catalog(2)));
+    visual.simulate_click(refresh.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("SIDEBAR_TEAM_EMPTY").is_none());
+    assert!(visual
+        .debug_bounds("SIDEBAR_ROLE_ROW:host-role-0")
+        .is_some());
+
+    // 3. Leaving and re-entering Roles on the same connection revalidates and picks up new roles.
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.select_sidebar_view(SidebarSelection::View(PresetKind::Projects), window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    fake.queue_result("catalog", Ok(library_catalog(3)));
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.select_sidebar_view(SidebarSelection::Roles, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("SIDEBAR_ROLE_ROW:host-role-2")
+            .is_some(),
+        "re-entering remote Roles on the same connection must revalidate the host catalog"
+    );
 }
 
 #[test]
 fn remote_role_library_chat_starts_the_clicked_host_role_directly() {
+    use crate::app_settings::SidebarSelection;
     let _theme = crate::theme_snapshot::ThemeGuard::new();
     let temp = tempfile::tempdir().unwrap();
     let mut cx = TestAppContext::single();
@@ -7640,11 +7837,16 @@ fn remote_role_library_chat_starts_the_clicked_host_role_directly() {
     let mut visual = VisualTestContext::from_window(window.into(), &cx);
     fake.queue_result("catalog", Ok(library_catalog(2)));
     window
-        .update(&mut visual, |root, window, cx| root.open_roles(window, cx))
+        .update(&mut visual, |root, window, cx| {
+            root.select_sidebar_view(SidebarSelection::Roles, window, cx)
+        })
         .unwrap();
     visual.run_until_parked();
+    let row = visual.debug_bounds("SIDEBAR_ROLE_ROW:host-role-1").unwrap();
+    visual.simulate_click(row.center(), Default::default());
+    visual.run_until_parked();
     fake.queue_result("catalog", Ok(library_catalog(2)));
-    let chat = visual.debug_bounds("ROLE_ROW_CHAT:host-role-1").unwrap();
+    let chat = visual.debug_bounds("REMOTE_ROLE_CHAT").unwrap();
     visual.simulate_click(chat.center(), Default::default());
     visual.run_until_parked();
     assert!(visual.debug_bounds("START_CHAT_FORM").is_none());
@@ -7659,6 +7861,7 @@ fn remote_role_library_chat_starts_the_clicked_host_role_directly() {
 
 #[test]
 fn remote_library_catalog_replies_cannot_override_a_refresh_or_local_return() {
+    use crate::app_settings::SidebarSelection;
     let _theme = crate::theme_snapshot::ThemeGuard::new();
     for return_local in [false, true] {
         let temp = tempfile::tempdir().unwrap();
@@ -7676,7 +7879,9 @@ fn remote_library_catalog_replies_cannot_override_a_refresh_or_local_return() {
         let reads = action_trace(&fake, "catalog").len();
         fake.queue_result("catalog", Ok(library_catalog(2)));
         window
-            .update(&mut visual, |root, window, cx| root.open_roles(window, cx))
+            .update(&mut visual, |root, window, cx| {
+                root.select_sidebar_view(SidebarSelection::Roles, window, cx)
+            })
             .unwrap();
         for _ in 0..1000 {
             if action_trace(&fake, "catalog").len() > reads {
@@ -7714,9 +7919,13 @@ fn remote_library_catalog_replies_cannot_override_a_refresh_or_local_return() {
             window
                 .read_with(&visual, |root, _| assert!(root.remote_client.is_local()))
                 .unwrap();
-            assert!(visual.debug_bounds("ROLE_ROW:host-role-0").is_none());
+            assert!(visual
+                .debug_bounds("SIDEBAR_ROLE_ROW:host-role-0")
+                .is_none());
         } else {
-            assert!(visual.debug_bounds("ROLE_ROW:host-role-2").is_some());
+            assert!(visual
+                .debug_bounds("SIDEBAR_ROLE_ROW:host-role-2")
+                .is_some());
             window
                 .read_with(&visual, |root, _| {
                     assert_eq!(
@@ -7738,6 +7947,7 @@ fn remote_library_catalog_replies_cannot_override_a_refresh_or_local_return() {
 
 #[test]
 fn remote_role_library_does_not_replace_a_removed_role_with_another() {
+    use crate::app_settings::SidebarSelection;
     let _theme = crate::theme_snapshot::ThemeGuard::new();
     let temp = tempfile::tempdir().unwrap();
     let mut cx = TestAppContext::single();
@@ -7752,7 +7962,10 @@ fn remote_role_library_does_not_replace_a_removed_role_with_another() {
     cx.run_until_parked();
     fake.queue_result("catalog", Ok(library_catalog(2)));
     window
-        .update(&mut cx, |root, window, cx| root.open_roles(window, cx))
+        .update(&mut cx, |root, window, cx| {
+            root.select_sidebar_view(SidebarSelection::Roles, window, cx);
+            root.open_remote_role_detail("host-role-1".into(), window, cx);
+        })
         .unwrap();
     cx.run_until_parked();
     let mut visual = VisualTestContext::from_window(window.into(), &cx);
@@ -7760,7 +7973,7 @@ fn remote_role_library_does_not_replace_a_removed_role_with_another() {
         "startChat",
         Err(runner_core::protocol::ClientError::msg("Role unavailable")),
     );
-    let chat = visual.debug_bounds("ROLE_ROW_CHAT:host-role-1").unwrap();
+    let chat = visual.debug_bounds("REMOTE_ROLE_CHAT").unwrap();
     visual.simulate_click(chat.center(), Default::default());
     visual.run_until_parked();
     window
@@ -7773,6 +7986,7 @@ fn remote_role_library_does_not_replace_a_removed_role_with_another() {
 
 #[test]
 fn remote_library_catalog_replies_are_scoped_to_host_and_connection_generation() {
+    use crate::app_settings::SidebarSelection;
     let _theme = crate::theme_snapshot::ThemeGuard::new();
     for change_host in [false, true] {
         let temp = tempfile::tempdir().unwrap();
@@ -7795,7 +8009,9 @@ fn remote_library_catalog_replies_are_scoped_to_host_and_connection_generation()
         let reads = action_trace(&fake, "catalog").len();
         fake.queue_result("catalog", Ok(library_catalog(2)));
         window
-            .update(&mut cx, |root, window, cx| root.open_roles(window, cx))
+            .update(&mut cx, |root, window, cx| {
+                root.select_sidebar_view(SidebarSelection::Roles, window, cx)
+            })
             .unwrap();
         for _ in 0..1000 {
             if action_trace(&fake, "catalog").len() > reads {
@@ -7829,12 +8045,16 @@ fn remote_library_catalog_replies_are_scoped_to_host_and_connection_generation()
         cx.run_until_parked();
         if change_host {
             window
-                .update(&mut cx, |root, window, cx| root.open_roles(window, cx))
+                .update(&mut cx, |root, window, cx| {
+                    root.select_sidebar_view(SidebarSelection::Roles, window, cx)
+                })
                 .unwrap();
             cx.run_until_parked();
         }
         let mut visual = VisualTestContext::from_window(window.into(), &cx);
-        assert!(visual.debug_bounds("ROLE_ROW:host-role-2").is_some());
+        assert!(visual
+            .debug_bounds("SIDEBAR_ROLE_ROW:host-role-2")
+            .is_some());
         window
             .read_with(&visual, |root, _| {
                 let remote = root.remote_client.workspace().unwrap();
@@ -7851,6 +8071,7 @@ fn remote_library_catalog_replies_are_scoped_to_host_and_connection_generation()
 
 #[test]
 fn remote_libraries_fit_narrow_zoomed_windows_in_both_languages() {
+    use crate::app_settings::SidebarSelection;
     let _theme = crate::theme_snapshot::ThemeGuard::new();
     for locale in [Locale::English, Locale::SimplifiedChinese] {
         with_locale(locale, || {
@@ -7867,9 +8088,11 @@ fn remote_libraries_fit_narrow_zoomed_windows_in_both_languages() {
                 window
                     .update(&mut visual, |root, window, cx| {
                         if crews {
-                            root.open_crews(window, cx);
+                            root.select_sidebar_view(SidebarSelection::Crews, window, cx);
+                            root.open_remote_crew_detail("host-crew".into(), window, cx);
                         } else {
-                            root.open_roles(window, cx);
+                            root.select_sidebar_view(SidebarSelection::Roles, window, cx);
+                            root.open_remote_role_detail("host-role-0".into(), window, cx);
                         }
                     })
                     .unwrap();
@@ -7884,12 +8107,14 @@ fn remote_libraries_fit_narrow_zoomed_windows_in_both_languages() {
                             .unwrap();
                         visual.run_until_parked();
                         for selector in [
+                            "SIDEBAR_TEAM_REMOTE_STRIP",
+                            "SIDEBAR_TEAM_FILTER",
+                            "SIDEBAR_TEAM_SCROLL",
                             "REMOTE_LIBRARY_REFRESH",
-                            "PAGINATED_LIST_FOOTER",
                             if crews {
-                                "CREW_TABLE_ROWS"
+                                "REMOTE_CREW_DETAIL"
                             } else {
-                                "ROLE_TABLE_ROWS"
+                                "REMOTE_ROLE_DETAIL"
                             },
                         ] {
                             let bounds = visual.debug_bounds(selector).unwrap();
@@ -7898,8 +8123,7 @@ fn remote_libraries_fit_narrow_zoomed_windows_in_both_languages() {
                                 "{locale:?} {crews} {width} {zoom}: {selector} {bounds:?}"
                             );
                         }
-                        assert!(visual.debug_bounds("NEW_ROLE").is_none());
-                        assert!(visual.debug_bounds("NEW_CREW").is_none());
+                        assert!(visual.debug_bounds("SIDEBAR_TEAM_ADD").is_none());
                     }
                 }
             }
@@ -8166,7 +8390,10 @@ fn remote_library_pages_keep_the_lower_titlebar_band_draggable() {
     window.update(&mut cx, choose_host).unwrap();
     cx.run_until_parked();
     let mut visual = VisualTestContext::from_window(window.into(), &cx);
-    for item in [Item::Roles, Item::Crews] {
+    for item in [
+        Item::RoleDetail("host-role-0".into()),
+        Item::CrewDetail("host-crew".into()),
+    ] {
         window
             .update(&mut visual, |root, _, cx| {
                 root.select_remote_item(item.clone(), cx)
@@ -10412,6 +10639,10 @@ fn free_remote_terminal_auto_takes_once_per_uncontrolled_episode_and_never_steal
         .unwrap();
     for _ in 0..200 {
         visual.run_until_parked();
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(4));
+        visual.run_until_parked();
         let settled = mirror.control().desktop()
             && window
                 .read_with(&visual, |root, _| {
@@ -10452,6 +10683,10 @@ fn free_remote_terminal_auto_takes_once_per_uncontrolled_episode_and_never_steal
             .unwrap();
         for _ in 0..200 {
             visual.run_until_parked();
+            visual
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(4));
+            visual.run_until_parked();
             if fake.claims.lock().unwrap().len() > claims_before
                 && mirror.control().controller == winner
                 && visual.debug_bounds("REMOTE_TAKEN_BACK").is_some()
@@ -10486,10 +10721,17 @@ fn free_remote_terminal_auto_takes_once_per_uncontrolled_episode_and_never_steal
         }))
         .unwrap();
     for _ in 0..200 {
-        if fake.claims.lock().unwrap().len() > claims_before && mirror.control().desktop() {
+        visual.run_until_parked();
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(4));
+        visual.run_until_parked();
+        if fake.claims.lock().unwrap().len() > claims_before
+            && mirror.control().desktop()
+            && visual.debug_bounds("REMOTE_TAKEN_BACK").is_none()
+        {
             break;
         }
-        visual.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     visual.run_until_parked();
@@ -10842,6 +11084,10 @@ fn host_split_after_take_back_attaches_new_panes_with_if_free_and_preserves_host
         .unwrap();
     for _ in 0..200 {
         visual.run_until_parked();
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(4));
+        visual.run_until_parked();
         if mirror.control().controller == host_owner
             && visual.debug_bounds("REMOTE_TAKEN_BACK").is_some()
         {
@@ -10872,6 +11118,10 @@ fn host_split_after_take_back_attaches_new_panes_with_if_free_and_preserves_host
         }))
         .unwrap();
     for _ in 0..200 {
+        visual.run_until_parked();
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(4));
         visual.run_until_parked();
         if mirror.control().desktop() {
             break;
@@ -10969,6 +11219,10 @@ fn host_split_after_take_back_attaches_new_panes_with_if_free_and_preserves_host
     .unwrap();
     fake.set_overview(data);
     for _ in 0..200 {
+        visual.run_until_parked();
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(4));
         visual.run_until_parked();
         let ready = window
             .read_with(&visual, |root, cx| root.session_is_interactive("s5", cx))
@@ -11126,7 +11380,7 @@ fn settings_visit_keeps_remote_control_unread_and_restores_focus() {
                 remote.terminals["s"].attachment.terminal.clone(),
                 remote.terminals["s2"].attachment.terminal.clone(),
                 remote.sidebar_collapsed,
-                sidebar.active_only(cx),
+                sidebar.sidebar_selection(cx),
             )
         })
         .unwrap();
@@ -11201,7 +11455,10 @@ fn settings_visit_keeps_remote_control_unread_and_restores_focus() {
             let leaves = remote.layouts["remote-tab"].root.leaves();
             assert_eq!(leaves.len(), 2);
             assert_eq!(remote.sidebar_collapsed, sidebar_collapsed_before);
-            assert_eq!(remote.sidebar.read(cx).active_only(cx), sidebar_view_before);
+            assert_eq!(
+                remote.sidebar.read(cx).sidebar_selection(cx),
+                sidebar_view_before
+            );
         })
         .unwrap();
 
@@ -11389,8 +11646,8 @@ fn settings_visit_from_remote_mission_keeps_attachments_and_restores_focus() {
     window
         .update(&mut cx, |root, window, cx| {
             // Preserve a non-Chat local route in the background across the remote Settings visit.
-            root.open_roles(window, cx);
-            assert_eq!(root.route, crate::AppRoute::Roles);
+            root.open_role_detail("role".into(), window, cx);
+            assert_eq!(root.route, crate::AppRoute::RoleDetail("role".into()));
             choose_host(root, window, cx);
         })
         .unwrap();
@@ -11496,7 +11753,7 @@ fn settings_visit_from_remote_mission_keeps_attachments_and_restores_focus() {
     window
         .read_with(&visual, |root, cx| {
             assert!(root.remote_client.is_active());
-            assert_eq!(root.route, crate::AppRoute::Roles);
+            assert_eq!(root.route, crate::AppRoute::RoleDetail("role".into()));
             assert!(matches!(
                 root.remote_client.workspace().unwrap().active,
                 Some(Item::Mission(ref id)) if id == "remote-mission"
@@ -11730,7 +11987,7 @@ fn settings_visit_from_remote_mission_keeps_attachments_and_restores_focus() {
     window
         .read_with(&visual, |root, _| {
             assert!(root.remote_client.is_local());
-            assert_eq!(root.route, crate::AppRoute::Roles);
+            assert_eq!(root.route, crate::AppRoute::RoleDetail("role".into()));
         })
         .unwrap();
 }
@@ -12651,12 +12908,14 @@ fn mission_notifications_skip_active_remote_window_and_use_most_recently_focused
     let local_newer = add_window(&mut cx, &store, temp.path(), "local-newer");
     for window in [local_older, local_newer] {
         window
-            .update(&mut cx, |root, _, _| root.route = AppRoute::Roles)
+            .update(&mut cx, |root, _, _| {
+                root.route = AppRoute::RoleDetail("role".into())
+            })
             .unwrap();
     }
     remote_active
         .update(&mut cx, |root, window, cx| {
-            root.route = AppRoute::Roles;
+            root.route = AppRoute::RoleDetail("role".into());
             choose_host(root, window, cx);
         })
         .unwrap();
@@ -12717,7 +12976,9 @@ fn mission_notifications_skip_active_remote_window_and_use_most_recently_focused
         local_newer.window_id()
     );
     local_older
-        .read_with(&cx, |root, _| assert_eq!(root.route, AppRoute::Roles))
+        .read_with(&cx, |root, _| {
+            assert_eq!(root.route, AppRoute::RoleDetail("role".into()))
+        })
         .unwrap();
     remote_active
         .read_with(&cx, |root, _| {
@@ -12876,7 +13137,7 @@ fn usage_pairing_and_missing_notifications_never_disconnect_a_remote_window() {
     remote
         .update(&mut cx, |root, window, cx| {
             window.activate_window();
-            root.route = AppRoute::Roles;
+            root.route = AppRoute::RoleDetail("role".into());
             choose_host(root, window, cx);
         })
         .unwrap();
@@ -12909,7 +13170,7 @@ fn usage_pairing_and_missing_notifications_never_disconnect_a_remote_window() {
     remote
         .read_with(&cx, |root, _| {
             assert!(root.remote_client.is_active());
-            assert_eq!(root.route, AppRoute::Roles);
+            assert_eq!(root.route, AppRoute::RoleDetail("role".into()));
             assert!(root
                 .remote_client
                 .workspace()
@@ -12969,7 +13230,7 @@ fn usage_pairing_and_missing_notifications_never_disconnect_a_remote_window() {
     remote
         .read_with(&cx, |root, _| {
             assert!(root.remote_client.is_active());
-            assert_eq!(root.route, AppRoute::Roles);
+            assert_eq!(root.route, AppRoute::RoleDetail("role".into()));
             assert!(root
                 .remote_client
                 .workspace()
@@ -13023,7 +13284,7 @@ fn usage_pairing_and_missing_notifications_never_disconnect_a_remote_window() {
     remote
         .read_with(&cx, |root, _| {
             assert!(root.remote_client.is_active());
-            assert_eq!(root.route, AppRoute::Roles);
+            assert_eq!(root.route, AppRoute::RoleDetail("role".into()));
             assert!(root
                 .remote_client
                 .workspace()
@@ -13099,7 +13360,7 @@ fn usage_pairing_and_missing_notifications_never_disconnect_a_remote_window() {
     remote
         .read_with(&cx, |root, _| {
             assert!(root.remote_client.is_active());
-            assert_eq!(root.route, AppRoute::Roles);
+            assert_eq!(root.route, AppRoute::RoleDetail("role".into()));
             assert!(root
                 .remote_client
                 .workspace()
@@ -13236,4 +13497,752 @@ fn remote_terminal_file_uris_preserve_chosen_editor_for_html_and_pdf() {
         visual.simulate_mouse_move(gpui::point(px(0.), px(0.)), None, Modifiers::default());
         visual.run_until_parked();
     }
+}
+
+#[test]
+fn remote_terminal_wake_coalesces_bursts_and_only_notifies_root_on_label_or_control_change() {
+    use crate::render_counts::RenderCounts;
+    use std::time::Duration;
+
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, fake, _) = fixture(&mut cx, temp.path());
+    let window = add_window(&mut cx, &store, temp.path(), "remote-wake-coalesce");
+    window.update(&mut cx, choose_host).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    wait_until(&mut visual, "remote pane attached and viewed", |visual| {
+        visual.executor().advance_clock(Duration::from_millis(4));
+        visual.run_until_parked();
+        window
+            .read_with(visual, |root, _| {
+                root.remote_client
+                    .workspace()
+                    .and_then(|ws| ws.terminals.get("s"))
+                    .is_some_and(|pane| pane.attachment.terminal.viewer_count() > 0)
+            })
+            .unwrap()
+    });
+    fake.frame_entries.lock().unwrap()[0].recv().unwrap();
+
+    let (mirror, transport, address) = window
+        .read_with(&visual, |root, _| {
+            let pane = &root.remote_client.workspace().unwrap().terminals["s"];
+            (
+                pane.attachment.terminal.clone(),
+                pane.transport.clone(),
+                pane.attachment.terminal.session_id().to_owned(),
+            )
+        })
+        .unwrap();
+    let terminal_key = format!("terminal:{address}");
+
+    let counts = RenderCounts::default();
+    visual.update(|_, cx| cx.set_global(counts.clone()));
+    let root_notifies = Arc::new(AtomicUsize::new(0));
+    let emitted = Arc::new(Mutex::new(Vec::<String>::new()));
+    let root_entity = window.entity(&visual).unwrap();
+    let updates_entity = store.read_with(&visual, |store, _| store.terminal_updates.clone());
+    let _subs = visual.update(|_, cx| {
+        let notifies = root_notifies.clone();
+        let emitted_sink = emitted.clone();
+        let obs = cx.observe(&root_entity, move |_, _| {
+            notifies.fetch_add(1, Ordering::SeqCst);
+        });
+        let sub = cx.subscribe(&updates_entity, move |_, id: &String, _| {
+            emitted_sink.lock().unwrap().push(id.clone());
+        });
+        (obs, sub)
+    });
+
+    // Seed counters with one real frame and settle any pending timers.
+    window.update(&mut visual, |_, _, cx| cx.notify()).unwrap();
+    for _ in 0..5 {
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(10));
+        visual.run_until_parked();
+    }
+    {
+        let initial = counts.0.borrow();
+        assert!(
+            initial.get("sidebar").copied().unwrap_or_default() > 0,
+            "sidebar counter must be seeded: {initial:?}"
+        );
+        assert!(
+            initial.get(&terminal_key).copied().unwrap_or_default() > 0,
+            "terminal counter must be seeded: {initial:?}"
+        );
+    }
+
+    // 1. Burst remote output with unchanged (title, live_cwd, control) coalesces over 4 ms,
+    // emits one `terminal_updates` notification, paints the terminal once, and never notifies
+    // `NativeRoot` or busts cached regions.
+    counts.0.borrow_mut().clear();
+    root_notifies.store(0, Ordering::SeqCst);
+    emitted.lock().unwrap().clear();
+    for i in 0..20 {
+        let seq = fake.next_seq();
+        mirror.test_feed(seq, format!("\rburst-{i}").as_bytes());
+    }
+    visual.run_until_parked();
+    visual.executor().advance_clock(Duration::from_millis(3));
+    visual.run_until_parked();
+    assert!(
+        emitted.lock().unwrap().is_empty(),
+        "wakes should stay buffered before 4 ms elapses"
+    );
+    visual.executor().advance_clock(Duration::from_millis(1));
+    visual.run_until_parked();
+    assert_eq!(
+        emitted.lock().unwrap().as_slice(),
+        std::slice::from_ref(&address)
+    );
+    assert_eq!(root_notifies.load(Ordering::SeqCst), 0);
+    {
+        let rendered = counts.0.borrow();
+        assert_eq!(
+            rendered.get(&terminal_key),
+            Some(&1),
+            "burst should repaint terminal once: {rendered:?}"
+        );
+        assert_eq!(
+            rendered.get("sidebar").copied().unwrap_or_default(),
+            0,
+            "steady burst must not invalidate sidebar cached region: {rendered:?}"
+        );
+    }
+
+    // 2. Title change on wake notifies `NativeRoot`, and subsequent unchanged output stays silent.
+    counts.0.borrow_mut().clear();
+    root_notifies.store(0, Ordering::SeqCst);
+    emitted.lock().unwrap().clear();
+    transport.set_test_metadata("Updated remote title".into(), None);
+    fake.frame_senders.lock().unwrap()[0]
+        .send(Ok(TerminalFrame::Output {
+            seq: fake.next_seq(),
+            bytes: b"\r\ntitle-update".to_vec().into(),
+        }))
+        .unwrap();
+    wait_until(&mut visual, "title wake notifies root", |visual| {
+        visual.executor().advance_clock(Duration::from_millis(4));
+        visual.run_until_parked();
+        mirror.title() == "Updated remote title"
+            && root_notifies.load(Ordering::SeqCst) > 0
+            && emitted.lock().unwrap().contains(&address)
+    });
+
+    counts.0.borrow_mut().clear();
+    root_notifies.store(0, Ordering::SeqCst);
+    emitted.lock().unwrap().clear();
+    mirror.test_feed(fake.next_seq(), b"\r\nunchanged-after-title");
+    visual.run_until_parked();
+    visual.executor().advance_clock(Duration::from_millis(4));
+    visual.run_until_parked();
+    assert_eq!(
+        emitted.lock().unwrap().as_slice(),
+        std::slice::from_ref(&address)
+    );
+    assert_eq!(root_notifies.load(Ordering::SeqCst), 0);
+
+    // 3. Live cwd change on wake notifies `NativeRoot`, and unchanged follow-up output stays silent.
+    let live_dir = temp.path().to_path_buf();
+    counts.0.borrow_mut().clear();
+    root_notifies.store(0, Ordering::SeqCst);
+    emitted.lock().unwrap().clear();
+    transport.set_test_metadata("Updated remote title".into(), Some(live_dir.clone()));
+    fake.frame_senders.lock().unwrap()[0]
+        .send(Ok(TerminalFrame::Output {
+            seq: fake.next_seq(),
+            bytes: b"\r\ncwd-update".to_vec().into(),
+        }))
+        .unwrap();
+    wait_until(&mut visual, "live_cwd wake notifies root", |visual| {
+        visual.executor().advance_clock(Duration::from_millis(4));
+        visual.run_until_parked();
+        mirror.live_cwd().as_ref() == Some(&live_dir)
+            && root_notifies.load(Ordering::SeqCst) > 0
+            && emitted.lock().unwrap().contains(&address)
+    });
+
+    counts.0.borrow_mut().clear();
+    root_notifies.store(0, Ordering::SeqCst);
+    emitted.lock().unwrap().clear();
+    mirror.test_feed(fake.next_seq(), b"\r\nunchanged-after-cwd");
+    visual.run_until_parked();
+    visual.executor().advance_clock(Duration::from_millis(4));
+    visual.run_until_parked();
+    assert_eq!(
+        emitted.lock().unwrap().as_slice(),
+        std::slice::from_ref(&address)
+    );
+    assert_eq!(root_notifies.load(Ordering::SeqCst), 0);
+
+    // 4. Control change notifies `NativeRoot` and controller release triggers auto-take.
+    let (cols, rows) = mirror.size();
+    let other_controller = TerminalController::Browser {
+        channel: 0,
+        name: "Host desktop".into(),
+    };
+    root_notifies.store(0, Ordering::SeqCst);
+    fake.frame_senders.lock().unwrap()[0]
+        .send(Ok(TerminalFrame::Resized {
+            seq: fake.next_seq(),
+            cols,
+            rows,
+            cell_width: 0,
+            cell_height: 0,
+            controller: other_controller.clone(),
+        }))
+        .unwrap();
+    wait_until(
+        &mut visual,
+        "control loss shows taken-back banner",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(4));
+            visual.run_until_parked();
+            mirror.control().controller == other_controller
+                && root_notifies.load(Ordering::SeqCst) > 0
+                && visual.debug_bounds("REMOTE_TAKEN_BACK").is_some()
+        },
+    );
+
+    let claims_before = fake.claims.lock().unwrap().len();
+    root_notifies.store(0, Ordering::SeqCst);
+    *fake.controller.lock().unwrap() = TerminalController::None;
+    fake.frame_senders.lock().unwrap()[0]
+        .send(Ok(TerminalFrame::Resized {
+            seq: fake.next_seq(),
+            cols,
+            rows,
+            cell_width: 0,
+            cell_height: 0,
+            controller: TerminalController::None,
+        }))
+        .unwrap();
+    wait_until(
+        &mut visual,
+        "controller release auto-takes back",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(4));
+            visual.run_until_parked();
+            fake.claims.lock().unwrap().len() == claims_before + 1
+                && mirror.control().desktop()
+                && visual.debug_bounds("REMOTE_TAKEN_BACK").is_none()
+                && window
+                    .read_with(visual, |root, _| {
+                        !root.remote_client.workspace().unwrap().terminals["s"].auto_taken
+                    })
+                    .unwrap()
+        },
+    );
+    assert!(root_notifies.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
+fn remote_latency_ticks_skip_sync_and_root_notify_unless_slow_flips_or_picker_is_open() {
+    use crate::render_counts::RenderCounts;
+
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, fake, clients) = fixture(&mut cx, temp.path());
+    fake.set_features(&["overview", "ping"]);
+    let host_b = Computer {
+        id: "host-b".into(),
+        name: "Office".into(),
+        online: true,
+        paired: true,
+        fingerprint: "host-b-key".into(),
+        ..Default::default()
+    };
+    fake.computers.lock().unwrap().push(host_b.clone());
+    clients.update(&mut cx, |clients, cx| clients.refresh(cx));
+    cx.run_until_parked();
+
+    let host_win = add_window(&mut cx, &store, temp.path(), "latency-host");
+    let other_win = add_window(&mut cx, &store, temp.path(), "latency-other");
+    let local_win = add_window(&mut cx, &store, temp.path(), "latency-local");
+    host_win.update(&mut cx, choose_host).unwrap();
+    other_win
+        .update(&mut cx, |root, window, cx| {
+            root.choose_computer(host_b.clone(), false, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let mut visual = VisualTestContext::from_window(host_win.into(), &cx);
+    wait_until(&mut visual, "both remote hosts connected", |visual| {
+        clients.read_with(visual, |clients, _| {
+            clients.connection("host") == Connection::Connected
+                && clients.connection("host-b") == Connection::Connected
+        }) && host_win
+            .read_with(visual, |root, _| {
+                root.remote_client
+                    .workspace()
+                    .is_some_and(|ws| ws.connection == Connection::Connected)
+            })
+            .unwrap()
+            && other_win
+                .read_with(visual, |root, _| {
+                    root.remote_client
+                        .workspace()
+                        .is_some_and(|ws| ws.connection == Connection::Connected)
+                })
+                .unwrap()
+    });
+
+    let counts = RenderCounts::default();
+    visual.update(|_, cx| cx.set_global(counts.clone()));
+    let host_root_notifies = Arc::new(AtomicUsize::new(0));
+    let other_root_notifies = Arc::new(AtomicUsize::new(0));
+    let local_root_notifies = Arc::new(AtomicUsize::new(0));
+    let host_sidebar_notifies = Arc::new(AtomicUsize::new(0));
+    let client_state_notifies = Arc::new(AtomicUsize::new(0));
+
+    let host_entity = host_win.entity(&visual).unwrap();
+    let other_entity = other_win.entity(&visual).unwrap();
+    let local_entity = local_win.entity(&visual).unwrap();
+    let host_sidebar = host_win
+        .read_with(&visual, |root, _| {
+            root.remote_client.workspace().unwrap().sidebar.clone()
+        })
+        .unwrap();
+    let _subs = visual.update(|_, cx| {
+        let h = host_root_notifies.clone();
+        let o = other_root_notifies.clone();
+        let l = local_root_notifies.clone();
+        let s = host_sidebar_notifies.clone();
+        let c = client_state_notifies.clone();
+        [
+            cx.observe(&host_entity, move |_, _| {
+                h.fetch_add(1, Ordering::SeqCst);
+            }),
+            cx.observe(&other_entity, move |_, _| {
+                o.fetch_add(1, Ordering::SeqCst);
+            }),
+            cx.observe(&local_entity, move |_, _| {
+                l.fetch_add(1, Ordering::SeqCst);
+            }),
+            cx.observe(&host_sidebar, move |_, _| {
+                s.fetch_add(1, Ordering::SeqCst);
+            }),
+            cx.observe(&clients, move |_, _| {
+                c.fetch_add(1, Ordering::SeqCst);
+            }),
+        ]
+    });
+
+    // Seed a frame and settle counters.
+    host_win
+        .update(&mut visual, |_, _, cx| cx.notify())
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        counts
+            .0
+            .borrow()
+            .get("sidebar")
+            .copied()
+            .unwrap_or_default()
+            > 0,
+        "sidebar counter must be seeded"
+    );
+
+    let reset = || {
+        counts.0.borrow_mut().clear();
+        host_root_notifies.store(0, Ordering::SeqCst);
+        other_root_notifies.store(0, Ordering::SeqCst);
+        local_root_notifies.store(0, Ordering::SeqCst);
+        host_sidebar_notifies.store(0, Ordering::SeqCst);
+        client_state_notifies.store(0, Ordering::SeqCst);
+    };
+
+    // 1. Steady-state same-host latency ticks (picker closed) skip sync and root notify.
+    reset();
+    for ms in [42, 48, 199] {
+        fake.emit(
+            "remote/latency",
+            serde_json::json!({"computer": "host", "ms": ms}),
+        );
+    }
+    wait_until(&mut visual, "steady same-host latency stored", |visual| {
+        clients.read_with(visual, |clients, _| clients.latency("host") == Some(199))
+    });
+    assert!(!clients.read_with(&visual, |clients, _| clients.slow("host")));
+    assert_eq!(client_state_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(host_sidebar_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(host_root_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(other_root_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(local_root_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        counts
+            .0
+            .borrow()
+            .get("sidebar")
+            .copied()
+            .unwrap_or_default(),
+        0
+    );
+
+    // 2. Other-host latency ticks (even flipping `slow_links`) leave `host` and local unaffected,
+    // while notifying only the window viewing `host-b`.
+    reset();
+    fake.emit(
+        "remote/latency",
+        serde_json::json!({"computer": "host-b", "ms": 250}),
+    );
+    wait_until(
+        &mut visual,
+        "other-host slow flip notifies other window",
+        |visual| {
+            clients.read_with(visual, |clients, _| clients.slow("host-b"))
+                && other_root_notifies.load(Ordering::SeqCst) > 0
+        },
+    );
+    assert_eq!(client_state_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(host_sidebar_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(host_root_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(local_root_notifies.load(Ordering::SeqCst), 0);
+
+    // 3. Same-host `slow_links` transitions (>= 200 and < 180) notify the viewed window without
+    // running `sync_remote_state`, while hysteresis ticks (180..=199) stay silent.
+    reset();
+    fake.emit(
+        "remote/latency",
+        serde_json::json!({"computer": "host", "ms": 200}),
+    );
+    wait_until(
+        &mut visual,
+        "same-host slow flip notifies host window",
+        |visual| {
+            clients.read_with(visual, |clients, _| clients.slow("host"))
+                && host_root_notifies.load(Ordering::SeqCst) > 0
+        },
+    );
+    assert_eq!(client_state_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(host_sidebar_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(other_root_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(local_root_notifies.load(Ordering::SeqCst), 0);
+
+    reset();
+    fake.emit(
+        "remote/latency",
+        serde_json::json!({"computer": "host", "ms": 185}),
+    );
+    wait_until(&mut visual, "hysteresis sample stored", |visual| {
+        clients.read_with(visual, |clients, _| clients.latency("host") == Some(185))
+    });
+    assert!(clients.read_with(&visual, |clients, _| clients.slow("host")));
+    assert_eq!(host_root_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(host_sidebar_notifies.load(Ordering::SeqCst), 0);
+
+    reset();
+    fake.emit(
+        "remote/latency",
+        serde_json::json!({"computer": "host", "ms": 179}),
+    );
+    wait_until(&mut visual, "slow clear notifies host window", |visual| {
+        clients.read_with(visual, |clients, _| !clients.slow("host"))
+            && host_root_notifies.load(Ordering::SeqCst) > 0
+    });
+    assert_eq!(client_state_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(host_sidebar_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(other_root_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(local_root_notifies.load(Ordering::SeqCst), 0);
+
+    // 4. With the computer picker open, same-host latency changes refresh the picker without
+    // running `sync_remote_state`, while other-host and duplicate ticks stay silent.
+    host_win
+        .update(&mut visual, |root, _, cx| {
+            root.remote_client.ui.picker_open = true;
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual
+        .debug_bounds("COMPUTER_PICKER_LATENCY_BARS")
+        .is_some());
+
+    reset();
+    fake.emit(
+        "remote/latency",
+        serde_json::json!({"computer": "host-b", "ms": 240}),
+    );
+    wait_until(
+        &mut visual,
+        "other-host latency ignored by open picker",
+        |visual| clients.read_with(visual, |clients, _| clients.latency("host-b") == Some(240)),
+    );
+    assert_eq!(host_root_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(other_root_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(local_root_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(host_sidebar_notifies.load(Ordering::SeqCst), 0);
+
+    reset();
+    fake.emit(
+        "remote/latency",
+        serde_json::json!({"computer": "host", "ms": 65}),
+    );
+    wait_until(
+        &mut visual,
+        "open picker refreshes on same-host latency",
+        |visual| {
+            clients.read_with(visual, |clients, _| clients.latency("host") == Some(65))
+                && host_root_notifies.load(Ordering::SeqCst) > 0
+        },
+    );
+    assert_eq!(client_state_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(host_sidebar_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(other_root_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(local_root_notifies.load(Ordering::SeqCst), 0);
+    assert!(visual
+        .debug_bounds("COMPUTER_PICKER_LATENCY_BARS")
+        .is_some());
+
+    reset();
+    fake.emit(
+        "remote/latency",
+        serde_json::json!({"computer": "host", "ms": 65}),
+    );
+    visual.run_until_parked();
+    assert_eq!(host_root_notifies.load(Ordering::SeqCst), 0);
+
+    // 5. Non-`apply()` `ClientState` notifications (such as `refresh`) still notify observers
+    // and drive `sync_remote_state`.
+    reset();
+    clients.update(&mut visual, |clients, cx| clients.refresh(cx));
+    wait_until(
+        &mut visual,
+        "non-apply ClientState refresh syncs remote",
+        |visual| {
+            client_state_notifies.load(Ordering::SeqCst) > 0
+                && host_sidebar_notifies.load(Ordering::SeqCst) > 0
+                && host_root_notifies.load(Ordering::SeqCst) > 0
+                && !clients.read_with(visual, |clients, _| clients.loading)
+        },
+    );
+}
+
+#[test]
+fn remote_auto_take_recovers_after_occupied_and_release_frames_coalesced_in_same_wake_window() {
+    use std::time::Duration;
+
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, fake, _) = fixture(&mut cx, temp.path());
+    *fake.controller.lock().unwrap() = TerminalController::None;
+    fake.fail_claim.store(true, Ordering::SeqCst);
+
+    let window = add_window(&mut cx, &store, temp.path(), "coalesced-auto-take-recovery");
+    window.update(&mut cx, choose_host).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    visual.update(|window, _| window.activate_window());
+    wait_until(&mut visual, "initial free claim fails once", |visual| {
+        visual.executor().advance_clock(Duration::from_millis(4));
+        visual.run_until_parked();
+        fake.claims.lock().unwrap().len() == 1
+            && visual.debug_bounds("REMOTE_CONTROL_FAILED").is_some()
+            && window
+                .read_with(visual, |root, _| {
+                    root.remote_client
+                        .workspace()
+                        .and_then(|ws| ws.terminals.get("s"))
+                        .is_some_and(|pane| pane.auto_taken)
+                })
+                .unwrap()
+    });
+    fake.frame_entries.lock().unwrap()[0]
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+
+    let mirror = window
+        .read_with(&visual, |root, _| {
+            root.remote_client.workspace().unwrap().terminals["s"]
+                .attachment
+                .terminal
+                .clone()
+        })
+        .unwrap();
+    let (cols, rows) = mirror.size();
+    fn wait_mirror(label: &str, mut pred: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !pred() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {label}"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    // 1. An uninterrupted free episode must not retry `IfFree` across subsequent output wakes.
+    for i in 0..5 {
+        fake.frame_senders.lock().unwrap()[0]
+            .send(Ok(TerminalFrame::Output {
+                seq: fake.next_seq(),
+                bytes: format!("\r\nstill-free-{i}").into_bytes().into(),
+            }))
+            .unwrap();
+        fake.frame_entries.lock().unwrap()[0]
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+    }
+    for _ in 0..2 {
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(4));
+        visual.run_until_parked();
+    }
+    assert_eq!(fake.claims.lock().unwrap().len(), 1);
+    assert!(fake.takes.lock().unwrap().is_empty());
+    assert_eq!(mirror.control().controller, TerminalController::None);
+    assert!(window
+        .read_with(&visual, |root, _| {
+            root.remote_client.workspace().unwrap().terminals["s"].auto_taken
+        })
+        .unwrap());
+
+    // 2. Deliver occupied (`Desktop`) and then release (`None`) frames BEFORE advancing the 4 ms
+    // test clock: the next `IfFree` fires, returns `Ok` while `Other laptop` wins the race
+    // (leaving `auto_taken=true` and `control_failed=false` with no manual take button).
+    fake.fail_claim.store(false, Ordering::SeqCst);
+    let contender = TerminalController::Browser {
+        channel: 0,
+        name: "Other laptop".into(),
+    };
+    let hook_contender = contender.clone();
+    *fake.on_claim.lock().unwrap() = Some(Box::new(move |fake| {
+        *fake.controller.lock().unwrap() = hook_contender.clone();
+    }));
+
+    fake.frame_senders.lock().unwrap()[0]
+        .send(Ok(TerminalFrame::Resized {
+            seq: fake.next_seq(),
+            cols,
+            rows,
+            cell_width: 0,
+            cell_height: 0,
+            controller: TerminalController::Desktop,
+        }))
+        .unwrap();
+    fake.frame_entries.lock().unwrap()[0]
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    wait_mirror("mirror applies coalesced occupied frame", || {
+        mirror.control().desktop()
+    });
+
+    fake.frame_senders.lock().unwrap()[0]
+        .send(Ok(TerminalFrame::Resized {
+            seq: fake.next_seq(),
+            cols,
+            rows,
+            cell_width: 0,
+            cell_height: 0,
+            controller: TerminalController::None,
+        }))
+        .unwrap();
+    fake.frame_entries.lock().unwrap()[0]
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    wait_mirror("mirror applies coalesced release frame", || {
+        mirror.control().controller == TerminalController::None
+    });
+
+    // Advance the clock once to process the coalesced wake: triggers claim #2 (`Ok`, `contender`
+    // wins and sends `Resized(contender)`), without advancing the clock again.
+    visual.run_until_parked();
+    visual.executor().advance_clock(Duration::from_millis(4));
+    visual.run_until_parked();
+    assert_eq!(fake.claims.lock().unwrap().len(), 2);
+    assert!(fake.takes.lock().unwrap().is_empty());
+
+    // 3. Now `auto_taken=true` and `control_failed=false` (prior claim returned `Ok`). Deliver
+    // the occupied `Browser` frame and a subsequent `None` release frame BEFORE advancing the
+    // 4 ms test clock so `reconcile_auto_take` never observes the occupied state.
+    fake.frame_entries.lock().unwrap()[0]
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    wait_mirror("mirror applies contender occupied frame", || {
+        mirror.control().controller == contender
+    });
+
+    *fake.controller.lock().unwrap() = TerminalController::None;
+    fake.frame_senders.lock().unwrap()[0]
+        .send(Ok(TerminalFrame::Resized {
+            seq: fake.next_seq(),
+            cols,
+            rows,
+            cell_width: 0,
+            cell_height: 0,
+            controller: TerminalController::None,
+        }))
+        .unwrap();
+    fake.frame_entries.lock().unwrap()[0]
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    wait_mirror("mirror applies release after contender", || {
+        mirror.control().controller == TerminalController::None
+    });
+
+    // Repaint without advancing the 4 ms wake timer so debug bounds reflect the
+    // settled `None` controller rather than a transient render from claim #2's `cx.notify()`.
+    window.update(&mut visual, |_, _, cx| cx.notify()).unwrap();
+    visual.run_until_parked();
+
+    // Prove the pre-wake state: `auto_taken` is still true, `control_failed` is false (no manual
+    // take button), and the mirror is already back at `None`.
+    assert_eq!(fake.claims.lock().unwrap().len(), 2);
+    assert!(window
+        .read_with(&visual, |root, _| {
+            root.remote_client.workspace().unwrap().terminals["s"].auto_taken
+        })
+        .unwrap());
+    assert!(visual.debug_bounds("REMOTE_CONTROL_FAILED").is_none());
+    assert!(visual.debug_bounds("REMOTE_TAKEN_BACK").is_none());
+
+    // Advancing the 4 ms wake timer must recognize the intervening occupied episode, issue
+    // exactly one new `IfFree` claim, never force-take, and restore interactive keyboard input.
+    wait_until(
+        &mut visual,
+        "coalesced occupied-then-release recovers via one IfFree claim",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(4));
+            visual.run_until_parked();
+            fake.claims.lock().unwrap().len() == 3
+                && mirror.control().desktop()
+                && visual.debug_bounds("REMOTE_TAKEN_BACK").is_none()
+                && visual.debug_bounds("REMOTE_CONTROL_FAILED").is_none()
+                && window
+                    .read_with(visual, |root, cx| {
+                        !root.remote_client.workspace().unwrap().terminals["s"].auto_taken
+                            && root.session_is_interactive("s", cx)
+                    })
+                    .unwrap()
+        },
+    );
+    fake.frame_entries.lock().unwrap()[0]
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(fake.claims.lock().unwrap().len(), 3);
+    assert!(fake.takes.lock().unwrap().is_empty());
+
+    fake.input.lock().unwrap().clear();
+    window
+        .update(&mut visual, |root, window, cx| {
+            assert!(root.remote_client.focus_remote_terminal("s", window, cx));
+        })
+        .unwrap();
+    visual.simulate_keystrokes("ok");
+    visual.run_until_parked();
+    let typed: Vec<u8> = fake
+        .input
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|(_, bytes)| bytes.iter().copied())
+        .collect();
+    assert_eq!(typed, b"ok");
+    assert_eq!(fake.claims.lock().unwrap().len(), 3);
+    assert!(fake.takes.lock().unwrap().is_empty());
 }

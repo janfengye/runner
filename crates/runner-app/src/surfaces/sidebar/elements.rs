@@ -21,7 +21,7 @@ pub(crate) fn section_title(label: &'static str) -> gpui::Div {
         .debug_selector(move || format!("SIDEBAR_SECTION:{label}"))
         .px_5()
         .pb_2()
-        .text_size(theme::text_ui())
+        .text_size(theme::text_meta())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::faint())
         .child(label)
@@ -56,7 +56,7 @@ pub(crate) fn sidebar_section_header(
                 .child(
                     div()
                         .min_w(px(0.))
-                        .text_size(theme::text_ui())
+                        .text_size(theme::text_meta())
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(label),
                 )
@@ -184,65 +184,6 @@ pub(crate) fn launcher_tab_row(close: Option<WeakEntity<NativeRoot>>) -> AnyElem
         .into_any_element()
 }
 
-pub(crate) fn workspace_new_tab_row(
-    shortcut: Option<String>,
-    enabled: bool,
-    selected: bool,
-    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    div()
-        .id("workspace-new-tab")
-        .debug_selector(|| "SIDEBAR_WORKSPACE_NEW_TAB".into())
-        .w_full()
-        .px(rems(10. / 16.))
-        .py(rems(6. / 16.))
-        .flex()
-        .items_center()
-        .gap_2()
-        .rounded_sm()
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .when(selected, |row| {
-            row.bg(theme::chrome_selected())
-                .border_color(theme::chrome_selected_border())
-        })
-        .when(!enabled, |row| row.opacity(0.35))
-        .when(enabled, |row| {
-            row.cursor_pointer().hover(|row| {
-                row.border_color(theme::chrome_selected_border())
-                    .bg(theme::chrome_hover())
-            })
-        })
-        .child(
-            svg()
-                .path("message-square-plus.svg")
-                .size(rems(12. / 16.))
-                .flex_none()
-                .text_color(theme::accent()),
-        )
-        .child(
-            div()
-                .min_w(px(0.))
-                .flex_1()
-                .text_size(theme::text_title())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::muted())
-                .child(crate::i18n::text("ui.new_tab")),
-        )
-        .children(shortcut.map(|shortcut| {
-            div()
-                .flex_none()
-                .text_size(theme::text_meta())
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::faint())
-                .child(shortcut)
-        }))
-        .when(enabled, |row| {
-            row.on_click(move |_, window, cx| on_click(window, cx))
-        })
-        .into_any_element()
-}
-
 /// A project row's hover button. `on_press` gets the button's bounds, so a
 /// menu can open under it.
 pub(super) fn project_row_action(
@@ -306,82 +247,6 @@ pub(super) fn project_row_action(
             }
         });
     Tooltip::new(tooltip_id, tooltip, button).into_any_element()
-}
-
-pub(crate) fn workspace_row(
-    id: &'static str,
-    icon: &'static str,
-    label: &'static str,
-    active: bool,
-    enabled: bool,
-    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    let on_click = Rc::new(on_click);
-    let key_click = Rc::clone(&on_click);
-    div()
-        .id(id)
-        .debug_selector(move || format!("SIDEBAR_WORKSPACE:{id}"))
-        .tab_index(if enabled { 0 } else { -1 })
-        .px(rems(10. / 16.))
-        .py(rems(6. / 16.))
-        .flex()
-        .items_center()
-        .gap_2()
-        .rounded_sm()
-        .border_1()
-        .border_color(if active {
-            theme::chrome_selected_border()
-        } else {
-            gpui::transparent_black()
-        })
-        .when(active, |row| row.bg(theme::chrome_selected()))
-        // A shadow paints its whole box, which shows through glass's translucent fill.
-        .when(active && !theme::is_glass(), |row| row.shadow_sm())
-        .when(enabled, |row| row.cursor_pointer())
-        .when(!enabled, |row| row.opacity(0.35))
-        .text_size(theme::text_title())
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        })
-        .text_color(if active {
-            theme::text()
-        } else {
-            theme::muted()
-        })
-        .hover(|row| {
-            row.border_color(theme::chrome_selected_border())
-                .bg(theme::chrome_hover())
-                .text_color(theme::text())
-        })
-        .focus_visible(|row| {
-            row.border_color(theme::chrome_selected_border())
-                .bg(theme::chrome_hover())
-                .text_color(theme::text())
-        })
-        .child(
-            svg()
-                .path(icon)
-                .size(rems(12. / 16.))
-                .flex_none()
-                .text_color(if active {
-                    theme::text()
-                } else {
-                    theme::muted()
-                }),
-        )
-        .child(label)
-        .when(enabled, |row| {
-            row.on_click(move |_, window, cx| on_click(window, cx))
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        cx.stop_propagation();
-                        key_click(window, cx);
-                    }
-                })
-        })
-        .into_any_element()
 }
 
 pub(crate) fn empty_sidebar_label(label: &'static str) -> AnyElement {
@@ -466,11 +331,13 @@ pub(super) fn sidebar_row_label(label: String, selected: bool, monospace: bool) 
         .child(label)
 }
 
-/// One cell for the row's status, its "more" button, or its shortcut pill,
-/// all 16 px or less and centred so they swap in place.
+/// One cell for the row's status, its "more" button, or its shortcut pill.
+/// Fixed at 18 px high and at least 16 px wide so narrow glyphs stay centred
+/// in place without shifting row height when bordered shortcut pills appear.
 pub(crate) fn sidebar_row_trailing_slot() -> gpui::Div {
     div()
-        .size(rems(1.))
+        .h(rems(18. / 16.))
+        .min_w(rems(1.))
         .flex_none()
         .flex()
         .items_center()
@@ -576,28 +443,72 @@ pub(super) fn pin_indicator() -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn tab_shortcut_pill(index: u8, selected: bool) -> AnyElement {
-    div()
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum TabShortcutHint {
+    CommandDigit(u8),
+    Text(String),
+}
+
+pub(super) fn tab_shortcut_hint(
+    index: u8,
+    overrides: &crate::keymap::KeymapOverrides,
+) -> Option<TabShortcutHint> {
+    let combo = crate::keymap::effective_binding(&format!("select-tab-{index}"), overrides)?;
+    if cfg!(target_os = "macos") && combo.meta && !combo.ctrl && !combo.alt && !combo.shift {
+        Some(TabShortcutHint::CommandDigit(index))
+    } else {
+        Some(TabShortcutHint::Text(crate::keymap::format_combo(&combo)))
+    }
+}
+
+pub(super) fn tab_shortcut_pill(index: u8, hint: TabShortcutHint, selected: bool) -> AnyElement {
+    let foreground = if selected {
+        theme::text()
+    } else {
+        theme::muted()
+    };
+    let pill = div()
         .when(cfg!(test), |pill| {
             pill.debug_selector(move || format!("SIDEBAR_SHORTCUT_{index}"))
         })
-        .size(rems(1.))
+        .h(rems(18. / 16.))
+        .min_w(rems(1.))
+        .px(rems(5. / 16.))
+        .gap(rems(2. / 16.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
+        .whitespace_nowrap()
         .rounded(rems(4. / 16.))
-        .bg(theme::raised())
-        .font_family(theme::UI_MONOSPACE_FONT)
-        .font_weight(FontWeight::MEDIUM)
-        .text_size(theme::text_caption())
-        .text_color(if selected {
-            theme::text()
-        } else {
-            theme::muted()
-        })
-        .child(index.to_string())
-        .into_any_element()
+        .bg(theme::panel())
+        .border_1()
+        .border_color(theme::chrome_selected_border());
+    let text = |content: String| {
+        div()
+            .font_family(theme::UI_MONOSPACE_FONT)
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(theme::text_caption())
+            .line_height(rems(10. / 16.))
+            .text_color(foreground)
+            .child(content)
+    };
+    match hint {
+        TabShortcutHint::CommandDigit(digit) => pill
+            .child(
+                svg()
+                    .when(cfg!(test), |icon| {
+                        icon.debug_selector(move || format!("SIDEBAR_SHORTCUT_ICON_{index}"))
+                    })
+                    .path("command.svg")
+                    .size(rems(9. / 16.))
+                    .flex_none()
+                    .text_color(foreground),
+            )
+            .child(text(digit.to_string()))
+            .into_any_element(),
+        TabShortcutHint::Text(label) => pill.child(text(label)).into_any_element(),
+    }
 }
 
 pub(super) fn other_modifiers_held(modifiers: gpui::Modifiers) -> bool {

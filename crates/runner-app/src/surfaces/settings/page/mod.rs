@@ -3,12 +3,14 @@ mod general;
 mod render;
 mod shortcuts;
 mod side_panel;
+mod sidebar;
 
 use appearance::*;
 pub(crate) use general::*;
 #[cfg(test)]
 use shortcuts::*;
 use side_panel::*;
+pub(crate) use sidebar::SidebarSettingsState;
 
 use std::path::{Path, PathBuf};
 
@@ -74,6 +76,7 @@ pub(crate) enum SettingsPane {
     General,
     Missions,
     Appearance,
+    Sidebar,
     Notifications,
     Remote,
     Terminal,
@@ -96,6 +99,7 @@ impl SettingsPane {
             Some("account") => Self::Account,
             Some("missions") => Self::Missions,
             Some("appearance") => Self::Appearance,
+            Some("sidebar") => Self::Sidebar,
             Some("remote") => Self::Remote,
             Some("notifications") => Self::Notifications,
             Some("terminal") => Self::Terminal,
@@ -114,12 +118,13 @@ impl SettingsPane {
         }
     }
 
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Account => "account",
             Self::General => "general",
             Self::Missions => "missions",
             Self::Appearance => "appearance",
+            Self::Sidebar => "sidebar",
             Self::Remote => "remote",
             Self::Notifications => "notifications",
             Self::Terminal => "terminal",
@@ -137,32 +142,41 @@ impl SettingsPane {
         }
     }
 
-    fn label(self) -> &'static str {
-        match self {
-            Self::Account => crate::i18n::text("account.title"),
-            Self::General => crate::i18n::text("ui.general"),
-            Self::Missions => crate::i18n::text("ui.missions"),
-            Self::Appearance => crate::i18n::text("ui.appearance"),
-            Self::Remote => crate::i18n::text("ui.remote_access"),
-            Self::Notifications => crate::i18n::text("ui.notifications"),
-            Self::Terminal => crate::i18n::text("ui.terminal"),
-            Self::Shortcuts => crate::i18n::text("ui.keyboard_shortcuts"),
-            Self::SidePanel => crate::i18n::text("side_panel.panel"),
-            Self::Files => crate::i18n::text("ui.files"),
-            Self::Agents => crate::i18n::text("ui.agents"),
-            Self::Usage => crate::i18n::text("ui.usage"),
-            Self::Skills => crate::i18n::text("ui.skills"),
-            Self::Mcp => "MCP",
-            Self::Privacy => crate::i18n::text("privacy.title"),
-            Self::Updates => crate::i18n::text("ui.updates"),
-            Self::About => crate::i18n::text("ui.about"),
-            Self::Archived => crate::i18n::text("ui.archived"),
-        }
+    pub(crate) fn label_key(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Account => "account.title",
+            Self::General => "ui.general",
+            Self::Missions => "ui.missions",
+            Self::Appearance => "ui.appearance",
+            Self::Sidebar => "ui.sidebar",
+            Self::Remote => "ui.remote_access",
+            Self::Notifications => "ui.notifications",
+            Self::Terminal => "ui.terminal",
+            Self::Shortcuts => "ui.keyboard_shortcuts",
+            Self::SidePanel => "side_panel.panel",
+            Self::Files => "ui.files",
+            Self::Agents => "ui.agents",
+            Self::Usage => "ui.usage",
+            Self::Skills => "ui.skills",
+            Self::Mcp => return None,
+            Self::Privacy => "privacy.title",
+            Self::Updates => "ui.updates",
+            Self::About => "ui.about",
+            Self::Archived => "ui.archived",
+        })
     }
 
-    /// Row labels the Settings search matches besides the pane's own label.
-    fn search_terms(self) -> Vec<&'static str> {
-        let keys: &[&'static str] = match self {
+    pub(crate) fn label(self) -> &'static str {
+        self.label_key().map_or("MCP", crate::i18n::text)
+    }
+
+    pub(crate) fn label_for(self, locale: crate::i18n::Locale) -> &'static str {
+        self.label_key()
+            .map_or("MCP", |key| crate::i18n::text_for(locale, key))
+    }
+
+    pub(crate) fn search_term_keys(self) -> &'static [&'static str] {
+        match self {
             Self::General => &[
                 "settings.file_links",
                 "settings.file_link_open_in",
@@ -176,6 +190,13 @@ impl SettingsPane {
                 "appearance.dark_mode_theme",
                 "ui.light_theme",
                 "ui.dark_theme",
+            ],
+            Self::Sidebar => &[
+                "sidebar_settings.views",
+                "sidebar_settings.pinned_section",
+                "sidebar_settings.status",
+                "ui.projects",
+                "ui.active",
             ],
             Self::Terminal => &[
                 "ui.font_family",
@@ -195,6 +216,12 @@ impl SettingsPane {
                 "ui.changes",
                 "ui.sessions",
             ],
+            Self::Files => &[
+                "side_panel.file_icons",
+                "side_panel.font",
+                "side_panel.font_size",
+                "side_panel.markdown_open_as",
+            ],
             Self::Privacy => &[
                 "privacy.telemetry_section",
                 "privacy.heartbeat_label",
@@ -204,16 +231,24 @@ impl SettingsPane {
             ],
             Self::About => &["ui.application_logs"],
             _ => &[],
-        };
-        keys.iter().map(|key| crate::i18n::text(key)).collect()
+        }
     }
 
-    fn icon(self) -> &'static str {
+    /// Row labels the Settings search matches besides the pane's own label.
+    fn search_terms(self) -> Vec<&'static str> {
+        self.search_term_keys()
+            .iter()
+            .map(|key| crate::i18n::text(key))
+            .collect()
+    }
+
+    pub(crate) fn icon(self) -> &'static str {
         match self {
             Self::Account => "user-round.svg",
             Self::General => "settings.svg",
             Self::Missions => "rocket.svg",
             Self::Appearance => "sun.svg",
+            Self::Sidebar => "panel-left-open.svg",
             Self::Remote => "globe.svg",
             Self::Notifications => "bell.svg",
             Self::Terminal => "terminal.svg",
@@ -235,6 +270,7 @@ impl SettingsPane {
 const APP_PANES: &[SettingsPane] = &[
     SettingsPane::General,
     SettingsPane::Appearance,
+    SettingsPane::Sidebar,
     SettingsPane::Notifications,
     SettingsPane::Missions,
     SettingsPane::Terminal,
@@ -254,7 +290,7 @@ const SYSTEM_PANES: &[SettingsPane] = &[
     SettingsPane::About,
 ];
 
-const NAV_GROUPS: &[(&str, &[SettingsPane])] = &[
+pub(crate) const NAV_GROUPS: &[(&str, &[SettingsPane])] = &[
     ("ui.app", APP_PANES),
     ("side_panel.group", SIDE_PANEL_PANES),
     ("ui.integrations", INTEGRATION_PANES),
@@ -316,6 +352,7 @@ enum SettingsSelection {
 
 pub(crate) struct SettingsState {
     pub(crate) remote: settings::remote::RemotePaneState,
+    pub(crate) sidebar: SidebarSettingsState,
     pub(crate) pane: SettingsPane,
     focus: FocusHandle,
     search_query: String,
@@ -601,6 +638,7 @@ impl SettingsState {
         });
         Self {
             remote: settings::remote::RemotePaneState::new(cx),
+            sidebar: SidebarSettingsState::new(settings.sidebar.active_session_preset(), cx),
             pane: SettingsPane::General,
             focus: cx.focus_handle(),
             search_query: String::new(),
@@ -934,6 +972,7 @@ impl NativeRoot {
                 .search
                 .update(cx, |input, input_cx| input.reset("", input_cx));
             self.usage.close();
+            self.sidebar_switcher.close_without_focus();
             self.remote_client.ui.picker_open = false;
             if self.remote_client.ui.pair.take().is_some() {
                 self.remote_client.ui.pair_generation += 1;
@@ -1034,6 +1073,14 @@ impl NativeRoot {
             }
             SettingsPane::General => {
                 self.sync_file_link_editor_select(cx);
+            }
+            SettingsPane::Sidebar => {
+                self.settings_page.sidebar.close_status_menu();
+                self.settings_page.sidebar.clear_drag();
+                let current = self.settings(cx).sidebar.active_session_preset();
+                if current.is_phase_1a() {
+                    self.settings_page.sidebar.editing = current;
+                }
             }
             SettingsPane::Appearance
             | SettingsPane::Terminal
@@ -1190,7 +1237,7 @@ impl NativeRoot {
             });
     }
 
-    fn set_theme_intent(&mut self, intent: ThemeIntent, cx: &mut Context<Self>) {
+    pub(crate) fn set_theme_intent(&mut self, intent: ThemeIntent, cx: &mut Context<Self>) {
         if self.update_app_settings(cx, true, |settings| {
             update_if_changed(&mut settings.app_theme, intent)
         }) {
@@ -1198,7 +1245,7 @@ impl NativeRoot {
         }
     }
 
-    pub(super) fn set_light_theme(&mut self, theme: LightTheme, cx: &mut Context<Self>) {
+    pub(crate) fn set_light_theme(&mut self, theme: LightTheme, cx: &mut Context<Self>) {
         if self.update_app_settings(cx, true, |settings| {
             update_if_changed(&mut settings.light_app_theme, theme)
         }) {
@@ -1206,7 +1253,7 @@ impl NativeRoot {
         }
     }
 
-    pub(super) fn set_dark_theme(&mut self, theme: DarkTheme, cx: &mut Context<Self>) {
+    pub(crate) fn set_dark_theme(&mut self, theme: DarkTheme, cx: &mut Context<Self>) {
         if self.update_app_settings(cx, true, |settings| {
             update_if_changed(&mut settings.dark_app_theme, theme)
         }) {
@@ -1214,7 +1261,7 @@ impl NativeRoot {
         }
     }
 
-    fn set_terminal_font_size(&mut self, size: u16, cx: &mut Context<Self>) {
+    pub(crate) fn set_terminal_font_size(&mut self, size: u16, cx: &mut Context<Self>) {
         let size = size.clamp(TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX);
         if self.update_app_settings(cx, true, |settings| {
             update_if_changed(&mut settings.terminal_font_size, size)
@@ -1478,6 +1525,13 @@ impl NativeRoot {
         cx: &mut Context<Self>,
     ) {
         if self.route != AppRoute::Settings || event.keystroke.key != "escape" {
+            return;
+        }
+        if self.settings_page.pane == SettingsPane::Sidebar
+            && self.settings_page.sidebar.close_status_menu()
+        {
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         let modifiers = event.keystroke.modifiers;

@@ -1,8 +1,12 @@
 mod actions;
 mod notices;
 mod sidebar;
+mod switcher;
+mod team_sidebar;
 mod usage;
 pub(crate) use sidebar::{sidebar_footer_contents, SidebarFooterControl, SidebarPreviewState};
+pub(crate) use switcher::SidebarSwitcherState;
+pub(crate) use team_sidebar::{SidebarTeamAddMenuState, TeamSidebarKind};
 
 pub(crate) use usage::*;
 
@@ -50,10 +54,8 @@ pub(crate) enum AppRoute {
     #[default]
     Chat,
     Launcher,
-    Roles,
     NewRole,
     RoleDetail(String),
-    Crews,
     NewCrew,
     CrewEditor(String),
     Mission(String),
@@ -287,6 +289,15 @@ impl NativeRoot {
                         if this.usage.close() {
                             cx.stop_propagation();
                             cx.notify();
+                        } else if this.sidebar_switcher.open {
+                            this.sidebar_switcher.close(&this.root_focus, window, cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                        } else if this.sidebar_team_add_menu.open {
+                            this.sidebar_team_add_menu
+                                .close(&this.root_focus, window, cx);
+                            cx.stop_propagation();
+                            cx.notify();
                         } else if !this.close_unfocused_update_popover(window, cx)
                             && !this.root_focus.contains_focused(window, cx)
                             && this.route == AppRoute::Settings
@@ -366,6 +377,7 @@ impl NativeRoot {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::switch_sidebar_view))
             .on_action(cx.listener(Self::open_command_palette))
+            .on_action(cx.listener(Self::open_commands_palette))
             .on_action(cx.listener(Self::search_files))
             .on_action(cx.listener(Self::toggle_session_info))
             .on_action(cx.listener(Self::open_settings))

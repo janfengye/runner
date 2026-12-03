@@ -407,9 +407,9 @@ impl NativeRoot {
                     .map(|session_id| format!("/chats/{session_id}"))
                     .unwrap_or_else(|| "/chats".into()),
             ),
-            AppRoute::Roles | AppRoute::NewRole => Some("/roles".into()),
+            AppRoute::NewRole => None,
             AppRoute::RoleDetail(handle) => Some(format!("/roles/{handle}")),
-            AppRoute::Crews | AppRoute::NewCrew => Some("/crews".into()),
+            AppRoute::NewCrew => None,
             AppRoute::CrewEditor(crew_id) => Some(format!("/crews/{crew_id}")),
             AppRoute::Mission(mission_id) => Some(format!("/missions/{mission_id}")),
             AppRoute::Settings => Some("/settings".into()),
@@ -434,6 +434,9 @@ impl NativeRoot {
         self.save_main_window_state(window, cx);
         self.save_settings(cx);
         self.attached.clear();
+        self.command_palette.update(cx, |palette, palette_cx| {
+            palette.dismiss_without_focus(palette_cx)
+        });
         self.remote_client.disconnect();
         self.side_panel.files.release(cx);
         self.mission_workspace

@@ -29,7 +29,8 @@ fn remote_sidebars_default_for_older_settings_and_partial_views() {
     assert_eq!(
         partial.remote_sidebars["host"],
         RemoteSidebarSettings {
-            active_only: true,
+            current: SidebarSelection::View(PresetKind::Active),
+            last_view: PresetKind::Active,
             ..Default::default()
         }
     );
@@ -309,18 +310,124 @@ fn zoom_values_snap_and_nudge_within_the_shipped_domain() {
 fn sidebar_width_and_collapse_round_trip() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("ui-settings.json");
-    let settings = AppSettings {
+    let mut settings = AppSettings {
         sidebar_width: 376.,
-        sidebar_active_only: true,
         sidebar_collapsed: true,
         ..AppSettings::default()
     };
+    settings
+        .sidebar
+        .select(SidebarSelection::View(PresetKind::Active));
     settings.save(&path).unwrap();
 
     let loaded = AppSettings::load(&path).unwrap();
     assert_eq!(loaded.sidebar_width, 376.);
     assert!(loaded.sidebar_collapsed);
-    assert!(loaded.sidebar_active_only);
+    assert_eq!(
+        loaded.sidebar.current,
+        SidebarSelection::View(PresetKind::Active)
+    );
+    assert_eq!(loaded.sidebar.last_view, PresetKind::Active);
+}
+
+#[test]
+fn sidebar_settings_migrate_legacy_active_only_and_enforce_guardrails() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("ui-settings.json");
+
+    // Legacy sidebarActiveOnly (camelCase) and sidebar_active_only (snake_case) migrate.
+    for (key, active_only, expected) in [
+        ("sidebarActiveOnly", true, PresetKind::Active),
+        ("sidebarActiveOnly", false, PresetKind::Projects),
+        ("sidebar_active_only", true, PresetKind::Active),
+        ("sidebar_active_only", false, PresetKind::Projects),
+    ] {
+        std::fs::write(&path, serde_json::json!({ (key): active_only }).to_string()).unwrap();
+        let loaded = AppSettings::load(&path).unwrap();
+        assert_eq!(loaded.sidebar.current, SidebarSelection::View(expected));
+        assert_eq!(loaded.sidebar.last_view, expected);
+        assert_eq!(
+            loaded
+                .sidebar
+                .phase_1a_views()
+                .map(|view| view.preset)
+                .collect::<Vec<_>>(),
+            vec![PresetKind::Projects, PresetKind::Active]
+        );
+        let projects = loaded.sidebar.view(PresetKind::Projects);
+        assert!(
+            projects.enabled && projects.pinned_section && projects.statuses == StatusFlags::all()
+        );
+        let active = loaded.sidebar.view(PresetKind::Active);
+        assert!(
+            active.enabled && active.pinned_section && active.statuses == StatusFlags::active()
+        );
+        loaded.save(&path).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved.get(key).is_none());
+        assert!(saved.get("sidebar").is_some());
+    }
+
+    // Order, enable flags, pinned_section, statuses and team selection survive restart.
+    let mut custom = AppSettings::default();
+    assert!(custom.sidebar.move_view(PresetKind::Active, 0));
+    custom
+        .sidebar
+        .view_mut(PresetKind::Projects)
+        .unwrap()
+        .pinned_section = false;
+    custom
+        .sidebar
+        .view_mut(PresetKind::Projects)
+        .unwrap()
+        .statuses = StatusFlags {
+        running: true,
+        attention: false,
+        stopped: false,
+    };
+    assert!(custom
+        .sidebar
+        .select(SidebarSelection::View(PresetKind::Active)));
+    assert!(custom.sidebar.select(SidebarSelection::Crews));
+    custom.save(&path).unwrap();
+    let reloaded = AppSettings::load(&path).unwrap();
+    assert_eq!(reloaded.sidebar.current, SidebarSelection::Crews);
+    assert_eq!(reloaded.sidebar.last_view, PresetKind::Active);
+    assert_eq!(
+        reloaded
+            .sidebar
+            .phase_1a_views()
+            .map(|view| view.preset)
+            .collect::<Vec<_>>(),
+        vec![PresetKind::Active, PresetKind::Projects]
+    );
+    let projects = reloaded.sidebar.view(PresetKind::Projects);
+    assert!(!projects.pinned_section);
+    assert_eq!(
+        projects.statuses,
+        StatusFlags {
+            running: true,
+            attention: false,
+            stopped: false
+        }
+    );
+
+    // Guardrail: at least one view stays enabled.
+    let mut guarded = reloaded.sidebar.clone();
+    assert!(guarded.set_enabled(PresetKind::Projects, false));
+    assert!(!guarded.set_enabled(PresetKind::Active, false));
+    assert!(guarded.is_preset_enabled(PresetKind::Active));
+    assert_eq!(guarded.enabled_count(), 1);
+
+    // Cycle from Crews returns to last_view, and Reset defaults restores spec defaults.
+    assert!(guarded.cycle_session_view());
+    assert_eq!(guarded.current, SidebarSelection::View(PresetKind::Active));
+    assert!(guarded.reset_view_defaults(PresetKind::Projects));
+    let reset_projects = guarded.view(PresetKind::Projects);
+    assert!(reset_projects.pinned_section);
+    assert_eq!(reset_projects.statuses, StatusFlags::all());
+    assert!(!reset_projects.enabled);
 }
 
 #[test]
@@ -422,9 +529,15 @@ fn invalid_persisted_values_follow_react_fallbacks() {
     assert_eq!(loaded.terminal_font_size, TERMINAL_FONT_SIZE_MAX);
     assert_eq!(loaded.sidebar_width, SIDEBAR_DEFAULT);
     assert!(!loaded.sidebar_collapsed);
-    assert!(!loaded.sidebar_active_only);
+    assert_eq!(
+        loaded.sidebar.current,
+        SidebarSelection::View(PresetKind::Projects)
+    );
     assert!(loaded.sidebar_projects_open);
     assert!(loaded.sidebar_chats_open);
+
+    fs::write(&path, r#"{"sidebarWidth":200}"#).unwrap();
+    assert_eq!(AppSettings::load(&path).unwrap().sidebar_width, SIDEBAR_MIN);
 
     assert_eq!(normalize_terminal_font_size(0), TERMINAL_FONT_SIZE_DEFAULT);
     assert_eq!(normalize_terminal_font_size(1), TERMINAL_FONT_SIZE_MIN);
@@ -845,4 +958,69 @@ fn automatic_downloads_default_on_and_persist_independently_of_checks() {
     let loaded = AppSettings::load(&path).unwrap();
     assert!(!loaded.automatically_download_updates);
     assert!(!loaded.automatically_check_for_updates);
+}
+
+#[test]
+fn palette_recents_default_empty_normalize_and_round_trip() {
+    let old: AppSettings = serde_json::from_str(r#"{"appZoom":1.0}"#).unwrap();
+    assert!(old.palette_recent_commands.is_empty());
+    assert!(old.palette_recent_places.is_empty());
+    assert!(old.palette_recent_remote_places.is_empty());
+
+    let mut commands = Vec::new();
+    for index in 0..25 {
+        assert!(record_palette_recent(
+            &mut commands,
+            &format!("cmd-{index}")
+        ));
+    }
+    assert_eq!(commands.len(), PALETTE_RECENTS_LIMIT);
+    assert_eq!(commands[0], "cmd-24");
+    assert!(!record_palette_recent(&mut commands, "cmd-24"));
+    assert!(record_palette_recent(&mut commands, "cmd-10"));
+    assert_eq!(commands[0], "cmd-10");
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|key| key.as_str() == "cmd-10")
+            .count(),
+        1
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ui-settings.json");
+    let raw = serde_json::json!({
+        "paletteRecentCommands": [" ", "zoom-in", "zoom-in", "switch-theme"],
+        "paletteRecentPlaces": ["chat:1", "", "chat:1", "mission:2"],
+        "paletteRecentRemotePlaces": {
+            "  ": ["chat:ignored"],
+            "host-a": ["chat:1", "", "chat:1", "mission:2"],
+            "host-empty": ["  "]
+        }
+    });
+    fs::write(&path, raw.to_string()).unwrap();
+    let loaded = AppSettings::load(&path).unwrap();
+    assert_eq!(loaded.palette_recent_commands, ["zoom-in", "switch-theme"]);
+    assert_eq!(loaded.palette_recent_places, ["chat:1", "mission:2"]);
+    assert_eq!(
+        loaded.palette_recent_places_for(Some("host-a")),
+        ["chat:1", "mission:2"]
+    );
+    assert!(loaded.palette_recent_places_for(Some("host-b")).is_empty());
+    assert_eq!(loaded.palette_recent_remote_places.len(), 1);
+
+    loaded.save(&path).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved["paletteRecentCommands"],
+        serde_json::json!(["zoom-in", "switch-theme"])
+    );
+    assert_eq!(
+        saved["paletteRecentPlaces"],
+        serde_json::json!(["chat:1", "mission:2"])
+    );
+    assert_eq!(
+        saved["paletteRecentRemotePlaces"],
+        serde_json::json!({"host-a": ["chat:1", "mission:2"]})
+    );
 }
