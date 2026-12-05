@@ -246,6 +246,7 @@ impl KeymapCommand {
 pub(crate) enum PaletteDestination {
     OpenScope(PaletteScope),
     KeymapAction(KeymapCommand),
+    NewProject,
     SelectComputer(String),
     OpenThisComputerSettings(SettingsPane),
     IncreaseTerminalFontSize,
@@ -1041,11 +1042,7 @@ pub(crate) fn root_command_items(ctx: &RootCatalogContext<'_>) -> Vec<PaletteIte
             Some(&context),
             "places only chats missions terminals roles crews find",
         );
-        let shortcut = if cfg!(target_os = "macos") {
-            shortcut_label("command-palette", settings)
-        } else {
-            None
-        };
+        let shortcut = shortcut_label("command-palette", settings);
         items.push(PaletteItem {
             group: PaletteGroup::Commands,
             leading: PaletteLeading::Icon(ChatIcon::generic("search.svg")),
@@ -1394,6 +1391,31 @@ pub(crate) fn root_command_items(ctx: &RootCatalogContext<'_>) -> Vec<PaletteIte
         ) {
             items.push(item);
         }
+    }
+    if remote_supports(&["createProject", "optionalProjectPath"])
+        || remote_supports(&["folders", "createProject"])
+    {
+        let (label, search_text) = bilingual_search(
+            "projects.new_project",
+            None,
+            "add create folder project sidebar",
+        );
+        items.push(PaletteItem {
+            group: PaletteGroup::Commands,
+            leading: PaletteLeading::Icon(ChatIcon::generic("folder-plus.svg")),
+            live: false,
+            id: "new-project".into(),
+            recent_key: "new-project".into(),
+            label,
+            context: None,
+            shortcut: None,
+            is_pill: false,
+            is_checked: false,
+            extras: PaletteRowExtras::default(),
+            destination: PaletteDestination::NewProject,
+            search_text,
+            order: 0,
+        });
     }
     if let Some(item) = keymap_item(
         "new-window",
