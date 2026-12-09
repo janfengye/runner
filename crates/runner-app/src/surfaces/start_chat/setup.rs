@@ -522,6 +522,25 @@ impl SetupState {
     }
 
     pub(crate) fn refresh(&mut self, store: &Entity<AppStore>, cx: &mut Context<NativeRoot>) {
+        self.refresh_inner(store, None, cx);
+    }
+
+    pub(crate) fn refresh_with(
+        &mut self,
+        store: &Entity<AppStore>,
+        status: Option<RuntimeStatusResponse>,
+        catalog: Vec<RuntimeCatalogEntry>,
+        cx: &mut Context<NativeRoot>,
+    ) {
+        self.refresh_inner(store, Some((status, catalog)), cx);
+    }
+
+    fn refresh_inner(
+        &mut self,
+        store: &Entity<AppStore>,
+        prefetched: Option<(Option<RuntimeStatusResponse>, Vec<RuntimeCatalogEntry>)>,
+        cx: &mut Context<NativeRoot>,
+    ) {
         self.generation += 1;
         let generation = self.generation;
         self.loading = true;
@@ -532,8 +551,13 @@ impl SetupState {
             (store.client.clone(), starter_crew_args(&store.settings))
         };
         let task = cx.background_spawn(async move {
-            let status = core.runtime_status_list().ok();
-            let catalog = core.runtime_catalog().unwrap_or_default();
+            let (status, catalog) = match prefetched {
+                Some(pair) => pair,
+                None => (
+                    core.runtime_status_list().ok(),
+                    core.runtime_catalog().unwrap_or_default(),
+                ),
+            };
             let proposal = core.onboarding_starter_crew_proposal(args).ok();
             let telemetry = core.telemetry_status().ok();
             (status, catalog, proposal, telemetry)
@@ -1116,7 +1140,7 @@ impl SetupState {
                         .items_center()
                         .gap(rems(6. / 16.))
                         .cursor_pointer()
-                        .hover(|row| row.bg(theme::sidebar_selected()))
+                        .hover(|row| row.bg(theme::surface_selected()))
                         .on_click(cx.listener(|root, _, _, cx| {
                             root.setup.collapse_more_agents();
                             cx.notify();
@@ -1182,7 +1206,7 @@ impl SetupState {
                         .gap_2()
                         .rounded(rems(6. / 16.))
                         .cursor_pointer()
-                        .hover(|row| row.bg(theme::sidebar_selected()))
+                        .hover(|row| row.bg(theme::surface_selected()))
                         .on_click(cx.listener(|root, _, _, cx| {
                             root.setup.expand_more_agents();
                             cx.notify();

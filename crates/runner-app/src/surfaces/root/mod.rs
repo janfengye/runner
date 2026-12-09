@@ -12,7 +12,7 @@ pub(crate) const INITIAL_COLS: u16 = 100;
 
 pub(crate) const INITIAL_ROWS: u16 = 30;
 
-pub(crate) const PANE_HEADER_HEIGHT: f32 = 40.;
+pub(crate) const PANE_HEADER_HEIGHT: f32 = 34.;
 
 pub(crate) const WINDOW_STATE_SAVE_DELAY_MS: u64 = 300;
 
@@ -259,6 +259,11 @@ pub(crate) struct NativeRoot {
     #[cfg(test)]
     pub(crate) archive_check_gates:
         std::collections::VecDeque<crate::test_support::StagedReplyGate>,
+    pub(crate) runtime_changed_generation: u64,
+    pub(crate) runtime_changed_task: Option<gpui::Task<()>>,
+    #[cfg(test)]
+    pub(crate) runtime_changed_gates:
+        Arc<std::sync::Mutex<std::collections::VecDeque<crate::test_support::StagedReplyGate>>>,
     pub(crate) tab_landed_at: Option<Instant>,
     pub(crate) update_popover: surfaces::update_ui::UpdatePopoverState,
     pub(crate) quit_dialog: Option<Entity<surfaces::quit_dialog::QuitDialog>>,
@@ -300,6 +305,7 @@ pub(crate) struct NativeRoot {
     pub(crate) _activation_subscription: Option<Subscription>,
     pub(crate) _visibility_subscription: Option<Subscription>,
     pub(crate) _bounds_subscription: Option<Subscription>,
+    pub(crate) _shortcut_keystroke_interceptor: Option<Subscription>,
     pub(crate) _updater_subscription: Subscription,
     pub(crate) _store_subscription: Subscription,
     pub(crate) _focus_map_tasks: Option<[gpui::Task<()>; 2]>,
@@ -337,7 +343,11 @@ impl NativeRoot {
         if let Some(runtime) = runner_core::protocol::model::Runtime::parse(runtime)
             .filter(|runtime| self.settings(cx).model_runtimes().contains(runtime))
         {
-            let _ = self.core(cx).runtime_request_models(&[runtime]);
+            let core = self.core(cx).clone();
+            cx.background_spawn(async move {
+                let _ = core.runtime_request_models(&[runtime]);
+            })
+            .detach();
         }
     }
 
@@ -371,7 +381,8 @@ impl NativeRoot {
         rows: &[runner_core::protocol::node::NodeRow],
         cx: &App,
     ) {
-        let had_active = self.tabs.active().is_some();
+        let previous_active = self.tabs.active().cloned();
+        let had_active = previous_active.is_some();
         let closed = self
             .panes
             .take_pending_tab_close_if(|close| !rows.iter().any(|row| row.id == close.tab_id));
@@ -382,6 +393,13 @@ impl NativeRoot {
             .retain_tabs(|id| rows.iter().any(|row| row.id == id));
         if landing {
             self.land_on_recent_tab(cx);
+        }
+        if self.remote_client.is_local() {
+            if self.route == AppRoute::Chat {
+                self.reconcile_pane_transition_after_layout_change(previous_active.as_ref(), cx);
+            } else {
+                self.panes.clear_transition();
+            }
         }
         if had_active
             && self.tabs.active().is_none()

@@ -96,13 +96,13 @@ impl TerminalPalette {
 }
 
 pub const RUNNER: TerminalPalette = TerminalPalette {
-    background: rgb(0x15, 0x16, 0x1b),
+    background: rgb(0x1c, 0x1d, 0x23),
     foreground: rgb(0xdc, 0xdc, 0xe0),
     cursor: rgb(0x00, 0xff, 0x9c),
-    cursor_accent: rgb(0x15, 0x16, 0x1b),
+    cursor_accent: rgb(0x1c, 0x1d, 0x23),
     selection: rgb(0x3b, 0x3e, 0x49),
     ansi: [
-        rgb(0x15, 0x16, 0x1b),
+        rgb(0x1c, 0x1d, 0x23),
         rgb(0xff, 0x4d, 0x6d),
         rgb(0x00, 0xff, 0x9c),
         rgb(0xff, 0xb0, 0x20),
@@ -534,7 +534,9 @@ mod tests {
 
     #[test]
     fn shipped_palettes_have_expected_roles() {
-        assert_eq!(RUNNER.background, rgb(0x15, 0x16, 0x1b));
+        assert_eq!(RUNNER.background, rgb(0x1c, 0x1d, 0x23));
+        assert_eq!(RUNNER.cursor_accent, rgb(0x1c, 0x1d, 0x23));
+        assert_eq!(RUNNER.ansi[0], rgb(0x1c, 0x1d, 0x23));
         assert_eq!(RUNNER.selection, rgb(0x3b, 0x3e, 0x49));
         assert_eq!(RUNNER.cursor, rgb(0x00, 0xff, 0x9c));
         assert_eq!(RUNNER.ansi[4], rgb(0x61, 0xaf, 0xef));
@@ -621,7 +623,7 @@ mod tests {
         );
         assert_eq!(
             RUNNER.foreground.dim_toward(RUNNER.background),
-            rgb(0x88, 0x89, 0x8d)
+            rgb(0x8b, 0x8c, 0x91)
         );
 
         for light in [

@@ -22,11 +22,6 @@ impl MissionWorkspace {
             return;
         }
         self.active = true;
-        let _ = self.core(cx).window_set_mission(
-            &self.window_label,
-            &mission_id,
-            window.is_window_active(),
-        );
         let generation = self.prepare_mission(mission_id.clone());
         self.composer_input.update(cx, |input, input_cx| {
             input.reset("", input_cx);
@@ -290,9 +285,12 @@ impl MissionWorkspace {
         };
         let width = (f32::from(bounds.width) - sidebar_width - rail_width - 16.).max(200.);
         let zoom = self.settings(cx).app_zoom;
-        let height = ((drawer_height - (super::panes::TERMINAL_DRAWER_HEADER_HEIGHT + 8. + 24.))
+        let border = 2. * f32::from(runner_app::ui::work_card::island_hairline(window));
+        let height = ((drawer_height
+            - (super::panes::TERMINAL_DRAWER_HEADER_HEIGHT
+                + super::panes::TERMINAL_SURFACE_PADDING_Y))
             * zoom
-            - 2.)
+            - border)
             .max(80. * zoom);
         let font_size = self.settings(cx).terminal_font_size as f32 * self.settings(cx).app_zoom;
         let cell_width = font_size * 0.6;
@@ -366,16 +364,111 @@ impl MissionWorkspace {
         });
     }
 
-    fn sync_mission_grid_hint(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn enqueue_mission_window_state(
+        &self,
+        mission_id: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.presentation.is_remote() {
+            return;
+        }
+        let label = self.window_label.clone();
+        let subjects = vec![Subject::Mission(mission_id.to_owned())];
+        let active = window.is_window_active();
+        self.app_store.update(cx, |store, store_cx| {
+            store.enqueue_window_state(&label, subjects, None, Some(active), None, store_cx);
+        });
+    }
+
+    pub(super) fn sync_mission_grid_hint(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !self.is_active(cx) || self.secondary {
+            self.last_grid_hint = None;
             return;
         }
         let (cols, rows) = self.current_mission_terminal_size(window, cx);
-        if self.last_grid_hint == Some((cols, rows)) {
-            return;
+        let publisher = cx.entity_id();
+        let last_sent = self.last_grid_hint;
+        self.last_grid_hint = self.app_store.update(cx, |store, store_cx| {
+            store.sync_mission_grid_hint_for_workspace(publisher, cols, rows, last_sent, store_cx)
+        });
+    }
+
+    pub(super) fn unattached_ready_mission_session_ids(&self, cx: &App) -> Vec<String> {
+        let secondary = self.secondary_state(cx).secondary;
+        let store = self.app_store.read(cx);
+        let mut ready = Vec::new();
+        for session in &self.sessions {
+            if session.session.status != SessionStatus::Running {
+                continue;
+            }
+            let Some(mirror) = store.bridge.session(&session.session.id) else {
+                continue;
+            };
+            if secondary && mirror.control().desktop() {
+                continue;
+            }
+            if !self.open_tabs.contains(&session.session.id) && mirror.control().desktop() {
+                continue;
+            }
+            if self
+                .attached
+                .get(&session.session.id)
+                .is_none_or(|chat| chat.terminal.mirror_id() != mirror.mirror_id())
+            {
+                ready.push(session.session.id.clone());
+            }
         }
-        self.last_grid_hint = Some((cols, rows));
-        let _ = self.core(cx).mission_grid_hint_set(cols, rows);
+        for session_id in self.layout.drawer.shells() {
+            if self
+                .drawer_session_entry(session_id, cx)
+                .is_none_or(|entry| entry.status != SessionStatus::Running)
+            {
+                continue;
+            }
+            let Some(mirror) = store.bridge.session(session_id) else {
+                continue;
+            };
+            if secondary && mirror.control().desktop() {
+                continue;
+            }
+            if self
+                .attached
+                .get(session_id)
+                .is_none_or(|chat| chat.terminal.mirror_id() != mirror.mirror_id())
+                && !ready.iter().any(|existing| existing == session_id)
+            {
+                ready.push(session_id.clone());
+            }
+        }
+        ready
+    }
+
+    pub(super) fn attach_ready_mission_sessions(
+        &mut self,
+        ready_ids: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if self.presentation.is_remote() || self.archived() {
+            return Ok(());
+        }
+        let mut errors = Vec::new();
+        for session_id in ready_ids {
+            if let Err(error) = self.ensure_mission_terminal_attached(
+                session_id,
+                SessionStatus::Running,
+                window,
+                cx,
+            ) {
+                errors.push(error.to_string());
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            anyhow::bail!(errors.join("\n"))
+        }
     }
 
     pub(super) fn ensure_mission_terminals_attached(
@@ -486,8 +579,18 @@ impl MissionWorkspace {
         {
             return Ok(());
         }
-        if self.attached.contains_key(session_id) {
-            return Ok(());
+        if let Some(existing) = self.attached.get(session_id) {
+            let stale = status == SessionStatus::Running
+                && self
+                    .app_store
+                    .read(cx)
+                    .bridge
+                    .session(session_id)
+                    .is_some_and(|mirror| mirror.mirror_id() != existing.terminal.mirror_id());
+            if !stale {
+                return Ok(());
+            }
+            self.attached.remove(session_id);
         }
         let input_session_id = session_id.to_owned();
         if let Some(attached) = AttachedChat::for_session(
@@ -603,6 +706,7 @@ impl MissionWorkspace {
             return;
         }
         if !active {
+            self.last_grid_hint = None;
             return;
         }
         let Some(mission_id) = self.mission_id.as_ref() else {
@@ -617,11 +721,13 @@ impl MissionWorkspace {
         );
         let secondary = state.secondary;
         let primary = state.primary_label;
+        let became_primary = self.secondary && !secondary;
         if secondary != self.secondary || resumed {
             self.secondary = secondary;
             self.duplicate_dismissed = false;
             self.primary_label = primary;
             if secondary {
+                self.last_grid_hint = None;
                 self.attached.clear();
                 window.focus(&self.root_focus, cx);
             } else if let Err(error) = self.ensure_mission_terminals_attached(window, cx) {
@@ -630,6 +736,9 @@ impl MissionWorkspace {
             cx.notify();
         } else {
             self.primary_label = primary;
+        }
+        if became_primary && !resumed {
+            self.schedule_mission_grid_hint(window, cx);
         }
         if resumed {
             if !self.loading && self.mission.is_some() {

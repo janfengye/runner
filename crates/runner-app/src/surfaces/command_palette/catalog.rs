@@ -1090,12 +1090,15 @@ pub(crate) fn root_command_items(ctx: &RootCatalogContext<'_>) -> Vec<PaletteIte
         let current_theme = theme_variant_label(ctx.active_variant);
         let context = crate::i18n::tf(
             "palette.context.themes_count",
-            &[("theme", current_theme.to_owned())],
+            &[
+                ("theme", current_theme.to_owned()),
+                ("count", ThemeVariant::ALL.len().to_string()),
+            ],
         );
         let (label, search_text) = bilingual_search(
             "palette.command.switch_theme",
             Some(&context),
-            "color palette dark light appearance 12 themes",
+            "color palette dark light appearance themes",
         );
         items.push(PaletteItem {
             group: PaletteGroup::Commands,

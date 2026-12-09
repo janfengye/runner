@@ -75,6 +75,32 @@ impl NativeRoot {
         }
     }
 
+    pub(crate) fn attach_ready_active_tab_sessions(
+        &mut self,
+        ready_ids: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if self.remote_client.is_active() || self.closing {
+            return Ok(());
+        }
+        self.refresh_chat_secondaries(cx);
+        let Some(layout) = self.tabs.active().cloned() else {
+            return Ok(());
+        };
+        let mut errors = Vec::new();
+        for session_id in ready_ids {
+            if let Err(error) = self.ensure_attached(&layout, session_id, window, cx) {
+                errors.push(error.to_string());
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            anyhow::bail!(errors.join("\n"))
+        }
+    }
+
     pub(crate) fn resume_visible_drawer_shell_on_launch(
         &mut self,
         layout: &PaneLayout,
@@ -127,8 +153,18 @@ impl NativeRoot {
             }
             anyhow::bail!("direct chat not found: {session_id}");
         };
-        if self.attached.contains_key(session_id) {
-            return Ok(());
+        if let Some(existing) = self.attached.get(session_id) {
+            let stale = status == SessionStatus::Running
+                && self
+                    .app_store
+                    .read(cx)
+                    .bridge
+                    .session(session_id)
+                    .is_some_and(|mirror| mirror.mirror_id() != existing.terminal.mirror_id());
+            if !stale {
+                return Ok(());
+            }
+            self.attached.remove(session_id);
         }
         if let Some(attached) = AttachedChat::for_session(
             session_id,
@@ -180,8 +216,11 @@ impl NativeRoot {
         let island_area_height = f32::from(bounds.height)
             - (platform_ui::ISLAND_AREA_TOP + runner_app::ui::work_card::ISLAND_MARGIN)
                 * settings.app_zoom;
+        let border = 2. * f32::from(runner_app::ui::work_card::island_hairline(window));
         let pane_height = island_area_height.max(160.) * height_fraction
-            - (PANE_HEADER_HEIGHT + 8.) * settings.app_zoom;
+            - (PANE_HEADER_HEIGHT + crate::surfaces::panes::TERMINAL_SURFACE_PADDING_Y)
+                * settings.app_zoom
+            - border;
         let font_size = self.settings(cx).terminal_font_size as f32 * self.settings(cx).app_zoom;
         let cell_width = font_size * 0.6;
         let line_height = font_size * self.settings(cx).terminal_line_height;
@@ -222,8 +261,13 @@ impl NativeRoot {
             0.
         };
         let width = (f32::from(bounds.width) - sidebar_width - chat_panel_width).max(200.);
-        let height =
-            (layout.drawer_height() - (32. + 5. + 24.)).max(80.) * self.settings(cx).app_zoom;
+        let border = 2. * f32::from(runner_app::ui::work_card::island_hairline(window));
+        let height = ((layout.drawer_height()
+            - (crate::surfaces::panes::TERMINAL_DRAWER_HEADER_HEIGHT
+                + crate::surfaces::panes::TERMINAL_SURFACE_PADDING_Y))
+            * self.settings(cx).app_zoom
+            - border)
+            .max(80. * self.settings(cx).app_zoom);
         let font_size = self.settings(cx).terminal_font_size as f32 * self.settings(cx).app_zoom;
         let cell_width = font_size * 0.6;
         let line_height = font_size * self.settings(cx).terminal_line_height;
@@ -378,8 +422,12 @@ impl NativeRoot {
             return;
         }
 
+        let switched = self.tabs.active_tab_id() != Some(tab_id);
         if !self.tabs.activate(tab_id) {
             return;
+        }
+        if switched {
+            self.panes.clear_transition();
         }
         self.sync_active_project_from_active_tab(cx);
         match self.ensure_active_tab_attached(window, cx) {

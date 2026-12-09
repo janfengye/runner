@@ -21,6 +21,18 @@ impl LauncherState {
         self.entries.get(&Self::cache_key(target, None))
     }
 
+    #[cfg(test)]
+    pub(crate) fn pane_query_text(
+        &self,
+        target: &FrontPageTarget,
+        pane: &PaneKey,
+        cx: &App,
+    ) -> Option<String> {
+        self.entries
+            .get(&Self::cache_key(target, Some(pane)))
+            .map(|launcher| launcher.read(cx).query.read(cx).text().to_owned())
+    }
+
     pub(crate) fn page_has_update_retry(&self, target: &FrontPageTarget, cx: &App) -> bool {
         self.page(target)
             .is_some_and(|launcher| launcher.read(cx).has_update_retry())
@@ -152,9 +164,22 @@ impl LauncherState {
     }
 
     pub(crate) fn refresh_local(&self, store: &Entity<AppStore>, cx: &mut App) {
-        let (runtimes, roles, default, overrides, error) = {
+        let (runtimes, _, error) = {
             let store = store.read(cx);
-            let (runtimes, _, error) = load_selectable_runtimes(&store.client, &store.settings);
+            load_selectable_runtimes(&store.client, &store.settings)
+        };
+        self.refresh_local_with(store, runtimes, error, cx);
+    }
+
+    pub(crate) fn refresh_local_with(
+        &self,
+        store: &Entity<AppStore>,
+        runtimes: Vec<runner_core::protocol::RuntimeCatalogEntry>,
+        error: Option<String>,
+        cx: &mut App,
+    ) {
+        let (runtimes, roles, default, overrides) = {
+            let store = store.read(cx);
             let runtimes = runtimes
                 .into_iter()
                 .map(Into::into)
@@ -170,7 +195,6 @@ impl LauncherState {
                 roles,
                 store.settings.default_runtime.clone(),
                 store.settings.keymap_overrides.clone(),
-                error,
             )
         };
         for launcher in self.entries.values() {

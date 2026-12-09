@@ -454,7 +454,9 @@ impl NativeRoot {
                     .when(is_editing, |r| {
                         r.bg(theme::with_alpha(theme::accent(), 0.08))
                     })
-                    .when(!is_editing, |r| r.hover(|r| r.bg(theme::chrome_hover())))
+                    .when(!is_editing, |r| {
+                        r.hover(|r| r.bg(theme::with_alpha(theme::surface_selected(), 0.6)))
+                    })
                     .when(dragged == Some(preset), |r| r.opacity(0.45))
                     .when(is_before, |r| r.border_t_2().border_color(theme::accent()))
                     .when(is_after, |r| r.border_b_2().border_color(theme::accent()))
@@ -611,7 +613,13 @@ impl NativeRoot {
             } else {
                 theme::border_strong()
             })
-            .bg(theme::chrome())
+            .bg(theme::bg())
+            .map(|trigger| {
+                #[cfg(test)]
+                let trigger =
+                    crate::theme_snapshot::note_fill("SETTINGS_SIDEBAR_STATUS_TRIGGER", trigger);
+                trigger
+            })
             .cursor_pointer()
             .hover(|b| b.bg(theme::chrome_hover()))
             .text_size(theme::text_ui())
@@ -740,7 +748,8 @@ impl NativeRoot {
                                     .text_size(theme::text_ui())
                                     .text_color(theme::muted())
                                     .hover(|b| {
-                                        b.bg(theme::chrome_hover()).text_color(theme::text())
+                                        b.bg(theme::with_alpha(theme::surface_selected(), 0.6))
+                                            .text_color(theme::text())
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if this.update_app_settings(cx, true, |s| {
@@ -835,7 +844,7 @@ impl NativeRoot {
                     .gap(rems(8. / 16.))
                     .rounded_sm()
                     .cursor_pointer()
-                    .hover(|r| r.bg(theme::chrome_hover()))
+                    .hover(|r| r.bg(theme::with_alpha(theme::surface_selected(), 0.6)))
                     .text_size(theme::text_ui())
                     .text_color(if checked {
                         theme::text()
@@ -876,7 +885,19 @@ impl NativeRoot {
                             .bg(if checked {
                                 theme::accent()
                             } else {
-                                theme::chrome()
+                                theme::bg()
+                            })
+                            .map(|checkbox| {
+                                #[cfg(test)]
+                                let checkbox = if !checked {
+                                    crate::theme_snapshot::note_fill(
+                                        "SETTINGS_SIDEBAR_STATUS_CHECKBOX_UNCHECKED",
+                                        checkbox,
+                                    )
+                                } else {
+                                    checkbox
+                                };
+                                checkbox
                             })
                             .children(checked.then(|| {
                                 svg()
@@ -1002,23 +1023,10 @@ impl NativeRoot {
                                             .text_color(theme::faint()),
                                     )
                                     .child(
-                                        div()
-                                            .relative()
+                                        svg()
+                                            .path("square-plus.svg")
                                             .size(rems(12. / 16.))
-                                            .child(
-                                                svg()
-                                                    .path("new-tab-box.svg")
-                                                    .size(rems(12. / 16.))
-                                                    .text_color(theme::faint()),
-                                            )
-                                            .child(
-                                                svg()
-                                                    .path("new-tab-plus.svg")
-                                                    .absolute()
-                                                    .inset_0()
-                                                    .size(rems(12. / 16.))
-                                                    .text_color(theme::accent()),
-                                            ),
+                                            .text_color(theme::accent()),
                                     ),
                             ),
                     )

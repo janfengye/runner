@@ -6,6 +6,15 @@ use crate::*;
 
 impl NativeRoot {
     pub(crate) fn set_route(&mut self, route: AppRoute, cx: &mut Context<Self>) {
+        self.set_route_with_focus(route, None, cx);
+    }
+
+    fn set_route_with_focus(
+        &mut self,
+        route: AppRoute,
+        focus: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
         let _turn = crate::stall_watchdog::enter_turn("root.set_route");
         if self.remote_client.is_active() {
             match route {
@@ -17,6 +26,7 @@ impl NativeRoot {
                 }
                 AppRoute::Settings if self.route != AppRoute::Settings => {
                     self.update_popover.close_without_focus();
+                    self.panes.clear_transition();
                     self.route = AppRoute::Settings;
                     cx.notify();
                 }
@@ -41,11 +51,12 @@ impl NativeRoot {
         }
         if self.route != AppRoute::Chat {
             self.attached.clear();
+            self.panes.clear_transition();
         }
         if !matches!(self.route, AppRoute::Chat | AppRoute::ArchivedChat) {
             self.side_panel.files.hide(cx);
         }
-        self.report_current_subjects(cx);
+        self.report_current_subjects_and_focus(focus, None, cx);
         self.record_current_runtime_location();
         if route_changed {
             let sidebar = self.sidebar.clone();
@@ -67,6 +78,7 @@ impl NativeRoot {
                     if !still_active {
                         workspace.rail_files.hide(workspace_cx);
                         workspace.active = false;
+                        workspace.last_grid_hint = None;
                         workspace.attached.clear();
                         workspace_cx.notify();
                     }
@@ -209,7 +221,11 @@ impl NativeRoot {
             }
         }
         self.dismiss_sidebar_transients(cx);
-        self.set_route(AppRoute::Mission(mission_id.clone()), cx);
+        self.set_route_with_focus(
+            AppRoute::Mission(mission_id.clone()),
+            Some(window.is_window_active()),
+            cx,
+        );
         let archiving = self.sidebar_archiving_mission(&mission_id, cx);
         let workspace = self.mission_workspace.clone();
         workspace.update(cx, |workspace, workspace_cx| {

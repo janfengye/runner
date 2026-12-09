@@ -58,6 +58,8 @@ impl TerminalSubscription for Frames {
 type MarkViewedHook = Box<dyn FnMut(&Fake, &str) + Send>;
 type ClaimHook = Box<dyn FnMut(&Fake) + Send>;
 
+type InputSentSender = mpsc::Sender<(String, Vec<u8>)>;
+
 pub(crate) struct Fake {
     base: runner_daemon::daemon::InProcessTransport,
     status: Mutex<RemoteStatus>,
@@ -76,6 +78,7 @@ pub(crate) struct Fake {
     refusal: Mutex<Option<String>>,
     attaches: Mutex<Vec<RemoteTerminal>>,
     pub(crate) input: Mutex<Vec<(String, Vec<u8>)>>,
+    input_sent: Mutex<Option<InputSentSender>>,
     sizes: Mutex<Vec<(String, u16, u16)>>,
     takes: Mutex<Vec<(String, String, u16, u16)>>,
     claims: Mutex<Vec<(String, String, u16, u16)>>,
@@ -528,6 +531,9 @@ impl Transport for Fake {
             .lock()
             .unwrap()
             .push((address.into(), bytes.into()));
+        if let Some(sent) = self.input_sent.lock().unwrap().as_ref() {
+            let _ = sent.send((address.into(), bytes.into()));
+        }
         if self.fail_input.load(Ordering::SeqCst) {
             Err(ClientError::msg("input was discarded"))
         } else {
@@ -679,6 +685,7 @@ pub(crate) fn fixture(
         refusal: Mutex::default(),
         attaches: Mutex::default(),
         input: Mutex::default(),
+        input_sent: Mutex::default(),
         sizes: Mutex::default(),
         takes: Mutex::default(),
         claims: Mutex::default(),
@@ -2789,7 +2796,7 @@ fn remote_window_and_picker_render_all_connection_states_and_preserve_local_tabs
                 crate::theme_snapshot::assert_border(
                     &mut visual,
                     "SIDEBAR_HOST_BUTTON",
-                    theme::with_alpha(picker::host_tone(expected, false), 0.4),
+                    theme::with_alpha(picker::host_tone(expected, LinkQuality::Good), 0.4),
                 );
                 assert!(visual.debug_bounds("REMOTE_CONNECTION_ROW").is_none());
                 assert!(visual.debug_bounds("COMPUTER_PICKER_CONNECTION").is_some());
@@ -3057,30 +3064,35 @@ fn switching_to_another_computer_closes_the_usage_popover_for_good() {
 #[test]
 fn popup_bars_and_colours_change_at_each_latency_boundary() {
     let _theme = crate::theme_snapshot::ThemeGuard::new();
-    for (ms, bars) in [(99, 4), (100, 3), (199, 3), (200, 2), (499, 2), (500, 1)] {
-        let slow = ms >= 200;
+    for (ms, bars, quality, tone, text_color) in [
+        (99, 4, LinkQuality::Good, theme::accent(), theme::faint()),
+        (100, 3, LinkQuality::Good, theme::accent(), theme::faint()),
+        (199, 3, LinkQuality::Good, theme::accent(), theme::faint()),
+        (
+            200,
+            2,
+            LinkQuality::Slow,
+            theme::warning(),
+            theme::warning(),
+        ),
+        (
+            499,
+            2,
+            LinkQuality::Slow,
+            theme::warning(),
+            theme::warning(),
+        ),
+        (500, 1, LinkQuality::Poor, theme::danger(), theme::danger()),
+    ] {
+        assert_eq!(LinkQuality::Good.after(ms), quality);
         let status =
-            picker::connection_status(Connection::Connected, Some(ms), false, slow, "Studio");
+            picker::connection_status(Connection::Connected, Some(ms), false, quality, "Studio");
         assert_eq!(status.mark, picker::LinkMark::Bars(bars));
-        assert_eq!(
-            status.mark_color,
-            if slow {
-                theme::warning()
-            } else {
-                theme::accent()
-            }
-        );
-        assert_eq!(
-            status.text_color,
-            if slow {
-                theme::warning()
-            } else {
-                theme::faint()
-            }
-        );
+        assert_eq!(status.mark_color, tone);
+        assert_eq!(status.text_color, text_color);
         assert_eq!(status.text, format!("{ms} ms · relay · encrypted"));
         assert_eq!(
-            picker::host_tone(Connection::Connected, slow),
+            picker::host_tone(Connection::Connected, quality),
             status.mark_color
         );
     }
@@ -3141,19 +3153,20 @@ fn popup_marks_cover_each_connection_state() {
             theme::muted(),
         ),
     ] {
-        let status = picker::connection_status(connection, None, lacks_ping, false, "Studio");
+        let status =
+            picker::connection_status(connection, None, lacks_ping, LinkQuality::Good, "Studio");
         assert_eq!(status.mark, mark);
         assert_eq!(status.mark_color, mark_color);
         assert_eq!(status.text_color, text_color);
         assert_eq!(
             status.text,
-            picker::connection_subtitle(connection, None, false, "Studio").0
+            picker::connection_subtitle(connection, None, LinkQuality::Good, "Studio").0
         );
     }
 }
 
 #[test]
-fn slow_margin_is_shared_by_the_host_button_and_popup_and_resets_on_disconnect() {
+fn latency_margins_are_shared_by_the_host_button_and_popup_and_reset_on_disconnect() {
     let _theme = crate::theme_snapshot::ThemeGuard::new();
     let temp = tempfile::tempdir().unwrap();
     let mut cx = TestAppContext::single();
@@ -3163,44 +3176,67 @@ fn slow_margin_is_shared_by_the_host_button_and_popup_and_resets_on_disconnect()
         serde_json::json!({"computer":"host","state":"connected"}),
     );
     cx.run_until_parked();
-    for (ms, slow, bars) in [
-        (199, false, 3),
-        (200, true, 2),
-        (190, true, 3),
-        (180, true, 3),
-        (179, false, 3),
+    for (ms, quality, bars) in [
+        (199, LinkQuality::Good, 3),
+        (200, LinkQuality::Slow, 2),
+        (190, LinkQuality::Slow, 3),
+        (180, LinkQuality::Slow, 3),
+        (179, LinkQuality::Good, 3),
+        (499, LinkQuality::Slow, 2),
+        (500, LinkQuality::Poor, 1),
+        (470, LinkQuality::Poor, 2),
+        (450, LinkQuality::Poor, 2),
+        (449, LinkQuality::Slow, 2),
+        (600, LinkQuality::Poor, 1),
+        (190, LinkQuality::Slow, 3),
+        (120, LinkQuality::Good, 3),
     ] {
         fake.emit(
             "remote/latency",
             serde_json::json!({"computer":"host","ms":ms}),
         );
-        cx.run_until_parked();
+        wait_app(&mut cx, &format!("{ms} ms sample applied"), |cx| {
+            clients.read_with(cx, |clients, _| clients.latency("host") == Some(ms))
+        });
         clients.read_with(&cx, |clients, _| {
-            assert_eq!(clients.slow("host"), slow);
+            assert_eq!(clients.link_quality("host"), quality, "{ms} ms");
             let status = picker::connection_status(
                 Connection::Connected,
                 clients.latency("host"),
                 false,
-                clients.slow("host"),
+                clients.link_quality("host"),
                 "Studio",
             );
             assert_eq!(status.mark, picker::LinkMark::Bars(bars));
             assert_eq!(
                 status.mark_color,
-                picker::host_tone(Connection::Connected, clients.slow("host"))
+                picker::host_tone(Connection::Connected, quality)
             );
         });
     }
     fake.emit(
         "remote/latency",
-        serde_json::json!({"computer":"host","ms":200}),
+        serde_json::json!({"computer":"host","ms":500}),
     );
+    wait_app(&mut cx, "red before disconnect", |cx| {
+        clients.read_with(cx, |clients, _| {
+            clients.latency("host") == Some(500)
+                && clients.link_quality("host") == LinkQuality::Poor
+        })
+    });
     fake.emit(
         "remote/connection",
         serde_json::json!({"computer":"host","state":"reconnecting"}),
     );
-    cx.run_until_parked();
-    assert!(!clients.read_with(&cx, |clients, _| clients.slow("host")));
+    wait_app(&mut cx, "reconnecting applied", |cx| {
+        clients.read_with(cx, |clients, _| {
+            clients.connection("host") == Connection::Reconnecting
+        })
+    });
+    clients.read_with(&cx, |clients, _| {
+        assert_eq!(clients.latency("host"), None);
+        assert_eq!(clients.link_quality("host"), LinkQuality::Good);
+    });
 }
 
 #[test]
@@ -3220,7 +3256,12 @@ fn the_connected_row_shows_latency_once_a_sample_has_arrived() {
     ] {
         with_locale(locale, || {
             let row = |latency| {
-                picker::connection_subtitle(Connection::Connected, latency, false, "Studio")
+                picker::connection_subtitle(
+                    Connection::Connected,
+                    latency,
+                    LinkQuality::Good,
+                    "Studio",
+                )
             };
             assert_eq!(row(Some(42)), (measured.to_owned(), theme::faint()));
             assert_eq!(row(None), (unmeasured.to_owned(), theme::faint()));
@@ -3375,9 +3416,9 @@ fn every_connection_state_has_a_host_tone_and_a_row_label() {
         (Connection::Revoked, theme::danger(), theme::danger()),
         (Connection::Forgotten, theme::muted(), theme::muted()),
     ] {
-        assert_eq!(picker::host_tone(connection, false), tone);
+        assert_eq!(picker::host_tone(connection, LinkQuality::Good), tone);
         assert_eq!(
-            picker::connection_subtitle(connection, None, false, "Studio").1,
+            picker::connection_subtitle(connection, None, LinkQuality::Good, "Studio").1,
             color
         );
     }
@@ -3414,7 +3455,9 @@ fn every_connection_state_has_a_host_tone_and_a_row_label() {
                 Connection::Revoked,
                 Connection::Forgotten,
             ]
-            .map(|connection| picker::connection_subtitle(connection, None, false, "Studio").0);
+            .map(|connection| {
+                picker::connection_subtitle(connection, None, LinkQuality::Good, "Studio").0
+            });
             assert_eq!(labels, expected);
         });
     }
@@ -10887,6 +10930,73 @@ fn duplicate_remote_chat_across_windows_arbitrates_ownership_and_transfers_on_fo
         .unwrap();
     cx.run_until_parked();
 
+    let wait_strictly_later_focus =
+        |store: &Entity<AppStore>, visual: &VisualTestContext, label: &str| {
+            let prev = store.read_with(visual, |store, _| {
+                store
+                    .test_core
+                    .windows
+                    .snapshot()
+                    .into_iter()
+                    .find(|entry| entry.label == label)
+                    .map(|entry| entry.focused_at)
+            });
+            if let Some(prev) = prev {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+                while chrono::Utc::now() <= prev {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "clock failed to advance past previous focus timestamp for {label}"
+                    );
+                    std::thread::yield_now();
+                }
+            }
+        };
+    let wait_interactive_and_focused =
+        |handle: gpui::WindowHandle<NativeRoot>, visual: &mut VisualTestContext, label: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                visual.run_until_parked();
+                if let Some(terminal) = handle
+                    .read_with(visual, |root, _| {
+                        root.remote_client
+                            .workspace()
+                            .and_then(|ws| ws.terminals.get("s"))
+                            .map(|pane| pane.attachment.terminal.clone())
+                    })
+                    .unwrap()
+                {
+                    terminal.flush();
+                }
+                visual.run_until_parked();
+                visual
+                    .executor()
+                    .advance_clock(std::time::Duration::from_millis(4));
+                visual.run_until_parked();
+                let ready = handle
+                    .update(visual, |root, window, cx| {
+                        root.session_is_interactive("s", cx)
+                            && root
+                                .remote_client
+                                .workspace()
+                                .and_then(|ws| ws.terminals.get("s"))
+                                .is_some_and(|pane| {
+                                    pane.last_label.2.desktop()
+                                        && pane.attachment.terminal_focus.is_focused(window)
+                                })
+                    })
+                    .unwrap();
+                if ready {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{label} must reach interactive rendered + focused state"
+                );
+                std::thread::yield_now();
+            }
+        };
+
     let mut vis_other = VisualTestContext::from_window(other_host.into(), &cx);
     vis_other.update(|window, _| window.activate_window());
     vis_other.run_until_parked();
@@ -10895,7 +11005,7 @@ fn duplicate_remote_chat_across_windows_arbitrates_ownership_and_transfers_on_fo
     vis_secondary.update(|window, _| window.activate_window());
     vis_secondary.run_until_parked();
 
-    std::thread::sleep(std::time::Duration::from_millis(2));
+    wait_strictly_later_focus(&store, &vis_secondary, "remote-dup-secondary");
     let mut vis_primary = VisualTestContext::from_window(primary.into(), &cx);
     vis_primary.update(|window, _| window.activate_window());
     vis_primary.run_until_parked();
@@ -10983,22 +11093,11 @@ fn duplicate_remote_chat_across_windows_arbitrates_ownership_and_transfers_on_fo
     // automatically so keystrokes route to `secondary` without an extra terminal click.
     *fake.controller.lock().unwrap() = TerminalController::None;
     let claims_before = fake.claims.lock().unwrap().len();
-    std::thread::sleep(std::time::Duration::from_millis(2));
+    wait_strictly_later_focus(&store, &vis_primary, "remote-dup-primary");
     vis_primary.deactivate_window();
     vis_primary.run_until_parked();
     vis_secondary.update(|window, _| window.activate_window());
-    for _ in 0..200 {
-        vis_secondary.run_until_parked();
-        let ready = secondary
-            .read_with(&vis_secondary, |root, cx| {
-                root.session_is_interactive("s", cx)
-            })
-            .unwrap();
-        if ready {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait_interactive_and_focused(secondary, &mut vis_secondary, "secondary");
     vis_primary.run_until_parked();
 
     assert!(vis_secondary
@@ -11021,23 +11120,13 @@ fn duplicate_remote_chat_across_windows_arbitrates_ownership_and_transfers_on_fo
     // Switching ownership back to `primary` restores terminal keyboard focus on `primary`
     // without calling `focus_remote_terminal`, and `secondary` receives no keystrokes.
     *fake.controller.lock().unwrap() = TerminalController::None;
-    std::thread::sleep(std::time::Duration::from_millis(2));
+    wait_strictly_later_focus(&store, &vis_secondary, "remote-dup-secondary");
     vis_secondary.deactivate_window();
     vis_secondary.run_until_parked();
     vis_primary.update(|window, _| window.activate_window());
-    for _ in 0..200 {
-        vis_primary.run_until_parked();
-        let ready = primary
-            .read_with(&vis_primary, |root, cx| {
-                root.session_is_interactive("s", cx)
-            })
-            .unwrap();
-        if ready {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait_interactive_and_focused(primary, &mut vis_primary, "primary");
     vis_secondary.run_until_parked();
+    assert!(vis_primary.debug_bounds("DUPLICATE_SUBJECT_CARD").is_none());
     assert!(vis_secondary
         .debug_bounds("DUPLICATE_SUBJECT_CARD")
         .is_some());
@@ -13534,13 +13623,21 @@ fn remote_terminal_file_uris_preserve_chosen_editor_for_html_and_pdf() {
         crate::platform_ui::PRIMARY_MODIFIER
     );
 
-    // TerminalSurface uses py_3() (12 px top) and pl_3() (12 px left); line
-    // height is ~20 px at 14 px font size.
+    // TerminalSurface uses 4 px top padding and 12 px left padding; compute row
+    // centers from the active font size and line height.
+    let line_height = store.read_with(&visual, |store, _| {
+        store.settings.terminal_font_size as f32 * store.settings.terminal_line_height
+    });
     for (row, expected_path) in [
         (0, PathBuf::from("/tmp/report.html")),
         (1, PathBuf::from("/tmp/spec.pdf")),
     ] {
-        let on_uri = bounds.origin + gpui::point(px(60.), px(20. + row as f32 * 20.));
+        let on_uri = bounds.origin
+            + gpui::point(
+                px(60.),
+                px(crate::surfaces::panes::TERMINAL_SURFACE_PADDING_TOP
+                    + (row as f32 + 0.5) * line_height),
+            );
         // Hover over the remote file URI past the tooltip delay and verify the
         // tooltip stays on Editor (Zed), never local browser or default app.
         visual.simulate_mouse_move(on_uri, None, Modifiers::default());
@@ -13827,7 +13924,7 @@ fn remote_terminal_wake_coalesces_bursts_and_only_notifies_root_on_label_or_cont
 }
 
 #[test]
-fn remote_latency_ticks_skip_sync_and_root_notify_unless_slow_flips_or_picker_is_open() {
+fn remote_latency_ticks_skip_sync_and_root_notify_unless_link_quality_changes_or_picker_is_open() {
     use crate::render_counts::RenderCounts;
 
     let _theme = crate::theme_snapshot::ThemeGuard::new();
@@ -13956,7 +14053,10 @@ fn remote_latency_ticks_skip_sync_and_root_notify_unless_slow_flips_or_picker_is
     wait_until(&mut visual, "steady same-host latency stored", |visual| {
         clients.read_with(visual, |clients, _| clients.latency("host") == Some(199))
     });
-    assert!(!clients.read_with(&visual, |clients, _| clients.slow("host")));
+    assert_eq!(
+        clients.read_with(&visual, |clients, _| clients.link_quality("host")),
+        LinkQuality::Good
+    );
     assert_eq!(client_state_notifies.load(Ordering::SeqCst), 0);
     assert_eq!(host_sidebar_notifies.load(Ordering::SeqCst), 0);
     assert_eq!(host_root_notifies.load(Ordering::SeqCst), 0);
@@ -13972,7 +14072,7 @@ fn remote_latency_ticks_skip_sync_and_root_notify_unless_slow_flips_or_picker_is
         0
     );
 
-    // 2. Other-host latency ticks (even flipping `slow_links`) leave `host` and local unaffected,
+    // 2. Other-host latency ticks (even changing link quality) leave `host` and local unaffected,
     // while notifying only the window viewing `host-b`.
     reset();
     fake.emit(
@@ -13983,7 +14083,8 @@ fn remote_latency_ticks_skip_sync_and_root_notify_unless_slow_flips_or_picker_is
         &mut visual,
         "other-host slow flip notifies other window",
         |visual| {
-            clients.read_with(visual, |clients, _| clients.slow("host-b"))
+            clients.read_with(visual, |clients, _| clients.link_quality("host-b"))
+                == LinkQuality::Slow
                 && other_root_notifies.load(Ordering::SeqCst) > 0
         },
     );
@@ -13992,8 +14093,8 @@ fn remote_latency_ticks_skip_sync_and_root_notify_unless_slow_flips_or_picker_is
     assert_eq!(host_root_notifies.load(Ordering::SeqCst), 0);
     assert_eq!(local_root_notifies.load(Ordering::SeqCst), 0);
 
-    // 3. Same-host `slow_links` transitions (>= 200 and < 180) notify the viewed window without
-    // running `sync_remote_state`, while hysteresis ticks (180..=199) stay silent.
+    // 3. Same-host link-quality transitions (amber >= 200 and < 180, red >= 500 and < 450) notify
+    // the viewed window without running `sync_remote_state`, while hysteresis ticks stay silent.
     reset();
     fake.emit(
         "remote/latency",
@@ -14003,7 +14104,8 @@ fn remote_latency_ticks_skip_sync_and_root_notify_unless_slow_flips_or_picker_is
         &mut visual,
         "same-host slow flip notifies host window",
         |visual| {
-            clients.read_with(visual, |clients, _| clients.slow("host"))
+            clients.read_with(visual, |clients, _| clients.link_quality("host"))
+                == LinkQuality::Slow
                 && host_root_notifies.load(Ordering::SeqCst) > 0
         },
     );
@@ -14011,6 +14113,33 @@ fn remote_latency_ticks_skip_sync_and_root_notify_unless_slow_flips_or_picker_is
     assert_eq!(host_sidebar_notifies.load(Ordering::SeqCst), 0);
     assert_eq!(other_root_notifies.load(Ordering::SeqCst), 0);
     assert_eq!(local_root_notifies.load(Ordering::SeqCst), 0);
+
+    for (ms, quality, step) in [
+        (
+            500,
+            LinkQuality::Poor,
+            "same-host red flip notifies host window",
+        ),
+        (
+            300,
+            LinkQuality::Slow,
+            "same-host red clear notifies host window",
+        ),
+    ] {
+        reset();
+        fake.emit(
+            "remote/latency",
+            serde_json::json!({"computer": "host", "ms": ms}),
+        );
+        wait_until(&mut visual, step, |visual| {
+            clients.read_with(visual, |clients, _| clients.link_quality("host")) == quality
+                && host_root_notifies.load(Ordering::SeqCst) > 0
+        });
+        assert_eq!(client_state_notifies.load(Ordering::SeqCst), 0);
+        assert_eq!(host_sidebar_notifies.load(Ordering::SeqCst), 0);
+        assert_eq!(other_root_notifies.load(Ordering::SeqCst), 0);
+        assert_eq!(local_root_notifies.load(Ordering::SeqCst), 0);
+    }
 
     reset();
     fake.emit(
@@ -14020,7 +14149,10 @@ fn remote_latency_ticks_skip_sync_and_root_notify_unless_slow_flips_or_picker_is
     wait_until(&mut visual, "hysteresis sample stored", |visual| {
         clients.read_with(visual, |clients, _| clients.latency("host") == Some(185))
     });
-    assert!(clients.read_with(&visual, |clients, _| clients.slow("host")));
+    assert_eq!(
+        clients.read_with(&visual, |clients, _| clients.link_quality("host")),
+        LinkQuality::Slow
+    );
     assert_eq!(host_root_notifies.load(Ordering::SeqCst), 0);
     assert_eq!(host_sidebar_notifies.load(Ordering::SeqCst), 0);
 
@@ -14030,7 +14162,7 @@ fn remote_latency_ticks_skip_sync_and_root_notify_unless_slow_flips_or_picker_is
         serde_json::json!({"computer": "host", "ms": 179}),
     );
     wait_until(&mut visual, "slow clear notifies host window", |visual| {
-        clients.read_with(visual, |clients, _| !clients.slow("host"))
+        clients.read_with(visual, |clients, _| clients.link_quality("host")) == LinkQuality::Good
             && host_root_notifies.load(Ordering::SeqCst) > 0
     });
     assert_eq!(client_state_notifies.load(Ordering::SeqCst), 0);
@@ -15816,6 +15948,813 @@ fn remote_role_chat_renders_role_avatar_across_sidebar_pane_info_and_link_picker
 }
 
 #[test]
+fn remote_split_close_and_rollback_drive_pane_transitions_cleanly() {
+    use std::time::Duration;
+
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, fake, _) = fixture(&mut cx, temp.path());
+    enable_front_page(&fake);
+    let mut data = overview();
+    data.tabs[0].panes = serde_json::from_value(serde_json::json!({"session":"s"})).unwrap();
+    fake.set_overview(data);
+
+    let window = add_window(&mut cx, &store, temp.path(), "remote-pane-transitions");
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    visual.simulate_resize(size(px(1400.), px(800.)));
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.choose_computer(computers()[1].clone(), false, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+
+    // 1. Remote chat split arms pending transition, then promotes once overview arrives.
+    let first_pane = window
+        .update(&mut visual, |root, window, cx| {
+            let pane = root.front_page_layout().unwrap().focused_pane_id.clone();
+            root.split_pane(&pane, SplitOrientation::Row, window, cx);
+            assert!(root.panes.pending_transition.is_some());
+            pane
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let mut split_overview = fake.overview.lock().unwrap().clone();
+    split_overview.tabs[0].panes = serde_json::from_value(serde_json::json!({
+        "split": "row",
+        "sizes": [0.5, 0.5],
+        "a": {"session": "s"},
+        "b": {"session": null}
+    }))
+    .unwrap();
+    fake.set_overview(split_overview);
+    visual.run_until_parked();
+    let second_pane = window
+        .read_with(&visual, |root, _| {
+            assert!(
+                matches!(
+                    root.panes.transition.as_ref().map(|t| &t.kind),
+                    Some(crate::surfaces::panes::PaneTransitionKind::Split {
+                        orientation: SplitOrientation::Row,
+                        ..
+                    })
+                ),
+                "remote split overview should promote pending Split transition"
+            );
+            root.front_page_layout()
+                .unwrap()
+                .root
+                .leaves()
+                .into_iter()
+                .find(|leaf| leaf.id != first_pane)
+                .unwrap()
+                .id
+                .clone()
+        })
+        .unwrap();
+
+    // Settle split transition.
+    visual.executor().advance_clock(Duration::from_millis(
+        crate::surfaces::panes::PANE_SPLIT_TRANSITION_MS,
+    ));
+    visual.update(|window, cx| window.simulate_next_frame(cx));
+    visual.run_until_parked();
+    window
+        .read_with(&visual, |root, _| assert!(root.panes.transition.is_none()))
+        .unwrap();
+
+    // 2. Remote failure rolls back pending transition without leaving a ghost.
+    fake.action_results
+        .lock()
+        .unwrap()
+        .entry("layout".into())
+        .or_default()
+        .push_back(Err(ClientError::msg("layout rejected")));
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.close_pane(&second_pane, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .read_with(&visual, |root, _| {
+            assert!(
+                root.panes.transition.is_none() && root.panes.pending_transition.is_none(),
+                "failed remote layout must clear pending and active transitions"
+            );
+        })
+        .unwrap();
+
+    // 3. Successful remote close promotes Close transition with ghost and settles cleanly.
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.close_pane(&second_pane, window, cx);
+            assert!(root.panes.pending_transition.is_some());
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let mut closed_overview = fake.overview.lock().unwrap().clone();
+    closed_overview.tabs[0].panes =
+        serde_json::from_value(serde_json::json!({"session": "s"})).unwrap();
+    fake.set_overview(closed_overview);
+    visual.run_until_parked();
+    window
+        .read_with(&visual, |root, _| {
+            assert!(matches!(
+                root.panes.transition.as_ref().map(|t| &t.kind),
+                Some(crate::surfaces::panes::PaneTransitionKind::Close {
+                    orientation: SplitOrientation::Row,
+                    ..
+                })
+            ));
+        })
+        .unwrap();
+    assert!(visual.debug_bounds("CLOSING_PANE_GHOST").is_some());
+
+    visual.executor().advance_clock(Duration::from_millis(
+        crate::surfaces::panes::PANE_SPLIT_TRANSITION_MS,
+    ));
+    visual.update(|window, cx| window.simulate_next_frame(cx));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("CLOSING_PANE_GHOST").is_none());
+    window
+        .read_with(&visual, |root, _| assert!(root.panes.transition.is_none()))
+        .unwrap();
+
+    window
+        .update(&mut visual, |_, window, _| window.remove_window())
+        .unwrap();
+}
+
+#[test]
+fn remote_ended_session_overlay_archive_collapses_split_pane_with_ghost() {
+    use std::time::Duration;
+
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, fake, _) = fixture(&mut cx, temp.path());
+    enable_front_page(&fake);
+    fake.model_session_removal.store(true, Ordering::SeqCst);
+    let mut data = overview();
+    data.sessions.get_mut("s").unwrap().status.status = runner_core::companion::Status::Stopped;
+    let mut survivor = data.sessions["s"].clone();
+    survivor.runtime = Some("shell".into());
+    survivor.status.status = runner_core::companion::Status::Idle;
+    data.sessions.insert("survivor".into(), survivor);
+    data.tabs[0].panes = serde_json::from_value(serde_json::json!({
+        "split": "row",
+        "sizes": [0.5, 0.5],
+        "a": {"session": "s"},
+        "b": {"session": "survivor"}
+    }))
+    .unwrap();
+    fake.set_overview(data);
+
+    let window = add_window(&mut cx, &store, temp.path(), "remote-ended-overlay-archive");
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    visual.simulate_resize(size(px(1400.), px(800.)));
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.choose_computer(computers()[1].clone(), false, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+
+    let (tab_id, closing_pane) = window
+        .update(&mut visual, |root, window, cx| {
+            let layout = root.front_page_layout().unwrap().clone();
+            let closing = layout
+                .root
+                .leaves()
+                .into_iter()
+                .find(|leaf| leaf.session_id.as_deref() == Some("s"))
+                .unwrap()
+                .id
+                .clone();
+            root.focus_pane(&closing, cx);
+            root.focus_active_terminal(window, cx);
+            (layout.id.clone(), closing)
+        })
+        .unwrap();
+    visual.run_until_parked();
+
+    fake.action_requests.lock().unwrap().clear();
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.archive_ended_chat_pane(&tab_id, &closing_pane, "s", window, cx);
+            assert!(root.panes.close_confirm.is_none());
+            assert!(
+                root.panes.pending_transition.is_some(),
+                "remote ended overlay Archive must arm a pending Close transition"
+            );
+        })
+        .unwrap();
+    visual.run_until_parked();
+
+    let sent_kinds: Vec<String> = fake
+        .action_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(_, req)| req["type"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        sent_kinds.iter().any(|kind| kind == "archive")
+            && sent_kinds.iter().any(|kind| kind == "layout"),
+        "remote ended overlay Archive in a split must archive AND persist collapsed layout, got {sent_kinds:?}"
+    );
+
+    let mut collapsed = fake.overview.lock().unwrap().clone();
+    collapsed.sessions.remove("s");
+    collapsed.tabs[0].panes =
+        serde_json::from_value(serde_json::json!({"session": "survivor"})).unwrap();
+    fake.set_overview(collapsed);
+    visual.run_until_parked();
+
+    window
+        .read_with(&visual, |root, _| {
+            assert_eq!(root.front_page_layout().unwrap().root.leaves().len(), 1);
+            assert!(matches!(
+                root.panes.transition.as_ref().map(|t| &t.kind),
+                Some(crate::surfaces::panes::PaneTransitionKind::Close {
+                    orientation: SplitOrientation::Row,
+                    ..
+                })
+            ));
+        })
+        .unwrap();
+    assert!(visual.debug_bounds("CLOSING_PANE_GHOST").is_some());
+
+    visual.executor().advance_clock(Duration::from_millis(
+        crate::surfaces::panes::PANE_SPLIT_TRANSITION_MS,
+    ));
+    visual.update(|window, cx| window.simulate_next_frame(cx));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("CLOSING_PANE_GHOST").is_none());
+
+    window
+        .update(&mut visual, |_, window, _| window.remove_window())
+        .unwrap();
+}
+
+#[test]
+fn remote_close_topology_before_rpc_reply_transfers_focus_and_accepts_keystroke_at_first_ghost_frame(
+) {
+    use std::time::Duration;
+
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    for navigation in ["stay", "find-before"] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut cx = TestAppContext::single();
+        let (store, fake, clients) = fixture(&mut cx, temp.path());
+        enable_front_page(&fake);
+        let mut data = overview();
+        let mut survivor = data.sessions["s"].clone();
+        survivor.runtime = Some("shell".into());
+        data.sessions.insert("survivor".into(), survivor);
+        data.tabs[0].panes = serde_json::from_value(serde_json::json!({
+            "split": "row",
+            "sizes": [0.5, 0.5],
+            "a": {"session": "survivor"},
+            "b": {"session": null}
+        }))
+        .unwrap();
+        fake.set_overview(data);
+
+        let window = add_window(&mut cx, &store, temp.path(), "remote-close-topology-first");
+        let mut visual = VisualTestContext::from_window(window.into(), &cx);
+        visual.simulate_resize(size(px(1400.), px(800.)));
+        visual.update(|window, _| window.activate_window());
+        window
+            .update(&mut visual, |root, window, cx| {
+                root.choose_computer(computers()[1].clone(), false, window, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        // Ensure surviving remote terminal is attached before starting close.
+        window
+            .read_with(&visual, |root, _| {
+                assert!(root
+                    .remote_client
+                    .workspace()
+                    .unwrap()
+                    .terminals
+                    .contains_key("survivor"));
+            })
+            .unwrap();
+
+        let (release_layout, layout_gate) = mpsc::channel();
+        fake.action_gates
+            .lock()
+            .unwrap()
+            .insert("layout".into(), layout_gate);
+
+        let find_focus = window
+            .update(&mut visual, |root, window, cx| {
+                let layout = root.front_page_layout().unwrap().clone();
+                let closing = layout
+                    .root
+                    .leaves()
+                    .into_iter()
+                    .find(|leaf| leaf.session_id.is_none())
+                    .unwrap()
+                    .id
+                    .clone();
+                root.focus_pane(&closing, cx);
+                root.close_pane(&closing, window, cx);
+                assert!(root.remote_client.layout_pending(&layout.id));
+                if navigation == "find-before" {
+                    let find = root.remote_client.workspace().unwrap().terminals["survivor"]
+                        .attachment
+                        .terminal_find
+                        .clone();
+                    find.update(cx, |find, cx| find.open(window, cx));
+                    window.focused(cx)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+
+        // Publish collapsed topology while the close RPC reply is STILL withheld.
+        let mut collapsed = fake.overview.lock().unwrap().clone();
+        collapsed.tabs[0].panes =
+            serde_json::from_value(serde_json::json!({"session": "survivor"})).unwrap();
+        *fake.overview.lock().unwrap() = collapsed.clone();
+        clients.update(&mut visual, |state, cx| {
+            state.apply_event(runner_core::protocol::ClientEvent {
+                name: "remote/overview".into(),
+                payload: serde_json::json!({
+                    "computer": "host",
+                    "overview": collapsed,
+                }),
+            });
+            cx.notify();
+        });
+        visual.refresh().unwrap();
+
+        // First ghost frame: reply is still withheld, ghost is visible.
+        window
+            .read_with(&visual, |root, _| {
+                assert!(
+                    root.remote_client.layout_pending("remote-tab"),
+                    "RPC reply must still be withheld during first ghost frame ({navigation})"
+                );
+                assert!(matches!(
+                    root.panes.transition.as_ref().map(|t| &t.kind),
+                    Some(crate::surfaces::panes::PaneTransitionKind::Close { .. })
+                ));
+            })
+            .unwrap();
+        assert!(visual.debug_bounds("CLOSING_PANE_GHOST").is_some());
+
+        if navigation == "stay" {
+            let survivor_focused = window
+                .update(&mut visual, |root, window, _| {
+                    root.remote_client.workspace().unwrap().terminals["survivor"]
+                        .attachment
+                        .terminal_focus
+                        .is_focused(window)
+                })
+                .unwrap();
+            assert!(
+                survivor_focused,
+                "surviving terminal must already hold focus on the first ghost frame before RPC returns"
+            );
+            let (input_tx, input_rx) = mpsc::channel();
+            *fake.input_sent.lock().unwrap() = Some(input_tx);
+            fake.input.lock().unwrap().clear();
+            let _ = visual.update(|window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse("z").unwrap(), cx)
+            });
+            let (addr, bytes) = input_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("keystroke at first ghost frame must reach surviving remote terminal while RPC reply is withheld");
+            assert!(addr.ends_with("survivor"), "unexpected input target {addr}");
+            assert_eq!(bytes, b"z");
+            *fake.input_sent.lock().unwrap() = None;
+        } else {
+            let focused_now = window
+                .update(&mut visual, |_, window, cx| window.focused(cx))
+                .unwrap();
+            assert_eq!(
+                focused_now, find_focus,
+                "existing Find focus guard must prevent stealing focus when topology arrives before RPC reply"
+            );
+        }
+
+        // Release withheld RPC reply and settle cleanly.
+        release_layout.send(()).unwrap();
+        visual.run_until_parked();
+        window
+            .read_with(&visual, |root, _| {
+                assert!(!root.remote_client.layout_pending("remote-tab"));
+            })
+            .unwrap();
+        visual.executor().advance_clock(Duration::from_millis(
+            crate::surfaces::panes::PANE_SPLIT_TRANSITION_MS,
+        ));
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("CLOSING_PANE_GHOST").is_none());
+
+        window
+            .update(&mut visual, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+}
+
+#[test]
+fn remote_superseding_other_branch_split_overview_discards_pending_transition() {
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, fake, clients) = fixture(&mut cx, temp.path());
+    enable_front_page(&fake);
+    let mut data = overview();
+    let mut other = data.sessions["s"].clone();
+    other.title = "Sibling".into();
+    data.sessions.insert("s2".into(), other);
+    data.tabs[0].panes = serde_json::from_value(serde_json::json!({
+        "split": "row",
+        "sizes": [0.5, 0.5],
+        "a": {"session": "s"},
+        "b": {"session": "s2"}
+    }))
+    .unwrap();
+    fake.set_overview(data);
+
+    let window = add_window(&mut cx, &store, temp.path(), "remote-superseding-branch");
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    visual.simulate_resize(size(px(1400.), px(800.)));
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.choose_computer(computers()[1].clone(), false, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+
+    let (release_layout, layout_gate) = mpsc::channel();
+    fake.action_gates
+        .lock()
+        .unwrap()
+        .insert("layout".into(), layout_gate);
+
+    // Local user requests splitting pane A ("s") along Column.
+    window
+        .update(&mut visual, |root, window, cx| {
+            let layout = root.front_page_layout().unwrap().clone();
+            let pane_a = layout
+                .root
+                .leaves()
+                .into_iter()
+                .find(|leaf| leaf.session_id.as_deref() == Some("s"))
+                .unwrap()
+                .id
+                .clone();
+            root.split_pane(&pane_a, SplitOrientation::Column, window, cx);
+            assert!(root.panes.pending_transition.is_some());
+        })
+        .unwrap();
+
+    // Another client pushes a superseding overview that splits pane B ("s2") along Row instead.
+    let mut superseding = fake.overview.lock().unwrap().clone();
+    superseding.tabs[0].panes = serde_json::from_value(serde_json::json!({
+        "split": "row",
+        "sizes": [0.5, 0.5],
+        "a": {"session": "s"},
+        "b": {
+            "split": "row",
+            "sizes": [0.5, 0.5],
+            "a": {"session": "s2"},
+            "b": {"session": null}
+        }
+    }))
+    .unwrap();
+    *fake.overview.lock().unwrap() = superseding.clone();
+    clients.update(&mut visual, |state, cx| {
+        state.apply_event(runner_core::protocol::ClientEvent {
+            name: "remote/overview".into(),
+            payload: serde_json::json!({
+                "computer": "host",
+                "overview": superseding,
+            }),
+        });
+        cx.notify();
+    });
+    visual.refresh().unwrap();
+
+    window
+        .read_with(&visual, |root, _| {
+            assert!(
+                root.panes.transition.is_none(),
+                "superseding other-branch split must not animate the wrong branch"
+            );
+            assert!(
+                root.panes.pending_transition.is_none(),
+                "unmatched pending split must be discarded after a superseding overview"
+            );
+        })
+        .unwrap();
+
+    release_layout.send(()).unwrap();
+    visual.run_until_parked();
+    window
+        .update(&mut visual, |_, window, _| window.remove_window())
+        .unwrap();
+}
+
+#[test]
+fn local_shell_exit_while_viewing_remote_host_does_not_cancel_remote_pane_transition() {
+    use std::time::Duration;
+
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, fake, _) = fixture(&mut cx, temp.path());
+    enable_front_page(&fake);
+    let mut data = overview();
+    data.tabs[0].panes = serde_json::from_value(serde_json::json!({"session": "s"})).unwrap();
+    fake.set_overview(data);
+
+    // Seed a local 2-pane shell tab in the local DB.
+    let core = store.read_with(&cx, |store, _| store.test_core.clone());
+    let conn = core.db.get().unwrap();
+    conn.execute_batch(
+        "INSERT INTO sessions(id, title, status, agent_runtime, agent_command)
+         VALUES ('local-shell-1', 'Local 1', 'running', 'shell', '/bin/sh'),
+                ('local-shell-2', 'Local 2', 'running', 'shell', '/bin/sh');",
+    )
+    .unwrap();
+    let mut local_layout = PaneLayout::single(Some("local-shell-1"), &[]);
+    local_layout.id = "01ARZ3NDEKTSV4RRFFQ69G5FAV".into();
+    let second_local = local_layout.split("p1", SplitOrientation::Row).unwrap();
+    local_layout
+        .assign_session(&second_local, "local-shell-2")
+        .unwrap();
+    runner_daemon::repo::node::create_tab(&conn, None, "", 0, &local_layout.serialize().unwrap())
+        .unwrap();
+    drop(conn);
+    store.update(&mut cx, |store, cx| {
+        store.refresh(StoreRefreshKind::All, cx);
+    });
+    cx.run_until_parked();
+
+    let window = add_window(
+        &mut cx,
+        &store,
+        temp.path(),
+        "local-exit-during-remote-anim",
+    );
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    visual.simulate_resize(size(px(1400.), px(800.)));
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.route = crate::AppRoute::Chat;
+            root.reload_tabs(cx).unwrap();
+            root.choose_computer(computers()[1].clone(), false, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+
+    // Start an active remote split transition.
+    window
+        .update(&mut visual, |root, window, cx| {
+            let pane = root.front_page_layout().unwrap().focused_pane_id.clone();
+            root.split_pane(&pane, SplitOrientation::Row, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let mut split_overview = fake.overview.lock().unwrap().clone();
+    split_overview.tabs[0].panes = serde_json::from_value(serde_json::json!({
+        "split": "row",
+        "sizes": [0.5, 0.5],
+        "a": {"session": "s"},
+        "b": {"session": null}
+    }))
+    .unwrap();
+    fake.set_overview(split_overview);
+    visual.run_until_parked();
+
+    let active_before = window
+        .read_with(&visual, |root, _| {
+            assert!(root.remote_client.is_active());
+            assert_eq!(root.route, crate::AppRoute::Chat);
+            root.panes
+                .transition
+                .clone()
+                .expect("remote split transition must be active")
+        })
+        .unwrap();
+
+    // Simulate a spontaneous local shell exit event while viewing the remote host.
+    visual.executor().advance_clock(Duration::from_millis(50));
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.handle_chat_lifecycle_event(
+                runner_core::protocol::ClientEvent {
+                    name: "session/exit".into(),
+                    payload: serde_json::json!({
+                        "session_id": "local-shell-2",
+                        "exit_code": 0,
+                    }),
+                },
+                window,
+                cx,
+            );
+            assert_eq!(
+                root.panes.transition,
+                Some(active_before.clone()),
+                "spontaneous local shell exit must not cancel or replace an active remote host animation"
+            );
+            assert!(
+                root.panes.pending_transition.is_none(),
+                "spontaneous local shell exit must not arm a pending local close while viewing remote host"
+            );
+        })
+        .unwrap();
+
+    window
+        .update(&mut visual, |_, window, _| window.remove_window())
+        .unwrap();
+}
+
+#[test]
+fn stale_failed_remote_close_on_tab_a_does_not_clear_tab_b_close_focus_handoff() {
+    use std::time::Duration;
+
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, fake, _) = fixture(&mut cx, temp.path());
+    enable_front_page(&fake);
+
+    let mut data = overview();
+    let mut closing_a = data.sessions["s"].clone();
+    closing_a.runtime = Some("shell".into());
+    data.sessions.insert("closing-a".into(), closing_a);
+    let mut survivor_b = data.sessions["s"].clone();
+    survivor_b.runtime = Some("shell".into());
+    data.sessions.insert("survivor-b".into(), survivor_b);
+    data.tabs[0].id = "remote-tab-a".into();
+    data.tabs[0].panes = serde_json::from_value(serde_json::json!({
+        "split": "row",
+        "sizes": [0.5, 0.5],
+        "a": {"session": "s"},
+        "b": {"session": "closing-a"}
+    }))
+    .unwrap();
+    let mut tab_b = data.tabs[0].clone();
+    tab_b.id = "remote-tab-b".into();
+    tab_b.name = "Remote tab B".into();
+    tab_b.pinned = false;
+    tab_b.panes = serde_json::from_value(serde_json::json!({
+        "split": "row",
+        "sizes": [0.5, 0.5],
+        "a": {"session": "survivor-b"},
+        "b": {"session": null}
+    }))
+    .unwrap();
+    data.tabs.push(tab_b);
+    fake.set_overview(data);
+
+    let window = add_window(&mut cx, &store, temp.path(), "remote-stale-close-failure");
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    visual.simulate_resize(size(px(1400.), px(800.)));
+    visual.update(|window, _| window.activate_window());
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.choose_computer(computers()[1].clone(), false, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+
+    // Attach survivor-b first by visiting tab B once, then return to tab A.
+    window
+        .update(&mut visual, |root, _, cx| {
+            root.select_remote_item(Item::Tab("remote-tab-b".into()), cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .read_with(&visual, |root, _| {
+            assert!(root
+                .remote_client
+                .workspace()
+                .unwrap()
+                .terminals
+                .contains_key("survivor-b"));
+        })
+        .unwrap();
+    window
+        .update(&mut visual, |root, _, cx| {
+            root.select_remote_item(Item::Tab("remote-tab-a".into()), cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+
+    // Queue tab A's close RPC to fail, then start closing tab A, switch to tab B, and close tab B.
+    fake.queue_result("close", Err(ClientError::msg("tab-a close failed")));
+    window
+        .update(&mut visual, |root, window, cx| {
+            let layout_a = root.front_page_layout().unwrap().clone();
+            assert_eq!(layout_a.id, "remote-tab-a");
+            let pane_a = layout_a
+                .root
+                .leaves()
+                .into_iter()
+                .find(|leaf| leaf.session_id.as_deref() == Some("closing-a"))
+                .unwrap()
+                .id
+                .clone();
+            root.focus_pane(&pane_a, cx);
+            root.focus_active_terminal(window, cx);
+            root.close_terminal_pane(&pane_a, "closing-a", window, cx);
+
+            // Switch to tab B and start closing its focused empty pane before tab A's failure lands.
+            root.select_remote_item(Item::Tab("remote-tab-b".into()), cx);
+            let layout_b = root.front_page_layout().unwrap().clone();
+            assert_eq!(layout_b.id, "remote-tab-b");
+            let pane_b = layout_b
+                .root
+                .leaves()
+                .into_iter()
+                .find(|leaf| leaf.session_id.is_none())
+                .unwrap()
+                .id
+                .clone();
+            root.focus_pane(&pane_b, cx);
+            root.close_pane(&pane_b, window, cx);
+            assert!(root.panes.pending_close_focus.is_some());
+            assert!(root.panes.pending_transition.is_some());
+        })
+        .unwrap();
+
+    // Tab A's stale close fails first; tab B's close RPC succeeds while tab B's collapsed topology
+    // has not arrived yet. Tab A's failure must NOT clear tab B's pending_close_focus or transition.
+    visual.run_until_parked();
+    window
+        .read_with(&visual, |root, _| {
+            assert!(
+                root.panes.pending_close_focus.is_some(),
+                "stale tab-A close failure must not clear tab-B's pending close focus"
+            );
+            assert!(
+                root.panes.pending_transition.is_some(),
+                "stale tab-A close failure must not clear tab-B's pending transition"
+            );
+        })
+        .unwrap();
+
+    // Now publish tab B's collapsed topology: tab B's ghost starts AND survivor-b receives focus
+    // and keyboard input on the first ghost frame.
+    let mut collapsed_b = fake.overview.lock().unwrap().clone();
+    collapsed_b
+        .tabs
+        .iter_mut()
+        .find(|tab| tab.id == "remote-tab-b")
+        .unwrap()
+        .panes = serde_json::from_value(serde_json::json!({"session": "survivor-b"})).unwrap();
+    fake.set_overview(collapsed_b);
+    visual.run_until_parked();
+
+    assert!(visual.debug_bounds("CLOSING_PANE_GHOST").is_some());
+    let survivor_focused = window
+        .update(&mut visual, |root, window, _| {
+            root.remote_client.workspace().unwrap().terminals["survivor-b"]
+                .attachment
+                .terminal_focus
+                .is_focused(window)
+        })
+        .unwrap();
+    assert!(
+        survivor_focused,
+        "tab-B surviving terminal must receive focus on the first ghost frame after stale tab-A failure"
+    );
+
+    let (input_tx, input_rx) = mpsc::channel();
+    *fake.input_sent.lock().unwrap() = Some(input_tx);
+    let _ = visual
+        .update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("k").unwrap(), cx));
+    let (addr, bytes) = input_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("keystroke must reach tab-B surviving terminal");
+    assert!(
+        addr.ends_with("survivor-b"),
+        "unexpected input target {addr}"
+    );
+    assert_eq!(bytes, b"k");
+    *fake.input_sent.lock().unwrap() = None;
+
+    window
+        .update(&mut visual, |_, window, _| window.remove_window())
+        .unwrap();
+}
+
+#[test]
 fn remote_usage_follows_host_sidebar_toggles_hides_pill_when_all_off_and_keeps_popover_agents() {
     use runner_core::protocol::model::Runtime;
 
@@ -15971,7 +16910,7 @@ fn host_store_syncs_sidebar_and_full_enabled_runtimes_and_resyncs_after_disconne
     let (store, _fake, _) = fixture(&mut cx, temp.path());
     let core = store.read_with(&cx, |store, _| store.test_core.clone());
 
-    let window = add_window(&mut cx, &store, temp.path(), "host-daemon-sync");
+    let _window = add_window(&mut cx, &store, temp.path(), "host-daemon-sync");
     cx.run_until_parked();
 
     store.update(&mut cx, |store, cx| {
@@ -16002,13 +16941,11 @@ fn host_store_syncs_sidebar_and_full_enabled_runtimes_and_resyncs_after_disconne
         cx.notify();
     });
     cx.run_until_parked();
-    window
-        .read_with(&cx, |root, _| {
-            assert!(root.usage.enabled.is_none());
-            assert!(root.usage.sidebar.is_none());
-            assert!(root.usage.checked.is_none());
-        })
-        .unwrap();
+    store.read_with(&cx, |store, _| {
+        assert!(store.usage_sync.confirmed_enabled.is_none());
+        assert!(store.usage_sync.confirmed_sidebar.is_none());
+        assert!(store.usage_sync.confirmed_checked.is_none());
+    });
 
     store.update(&mut cx, |store, cx| {
         store.daemon_disconnected = false;

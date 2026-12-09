@@ -200,8 +200,7 @@ impl Render for SidebarNodeDrag {
             .border_1()
             .border_color(theme::chrome_selected_border())
             .bg(theme::chrome_selected())
-            // A shadow paints its whole box, which shows through glass's translucent fill.
-            .when(!theme::is_glass(), |ghost| ghost.shadow_lg())
+            .shadow_lg()
             .text_size(theme::text_body())
             .text_color(theme::text())
             .when(self.icon.is_some(), |row| {
@@ -282,11 +281,12 @@ pub(crate) struct Sidebar {
     drop_hint: Option<link::DropHint>,
     link_picker: Option<Entity<link_picker::LinkPicker>>,
     hovered_row: Option<String>,
-    cmd_held_since: Option<Instant>,
-    shortcut_key_pressed: bool,
-    show_shortcut_pills: bool,
+    shortcut_pills: logic::ShortcutPillState,
+    shortcut_pill_timer: Option<gpui::Task<()>>,
     numbered_shortcut_rows: Vec<NumberedSidebarRow>,
     tab_index_by_node: HashMap<String, u8>,
+    /// One device pixel on this window, for selection rims and group outlines.
+    hairline: Pixels,
     _rename_focus_subscription: Option<Subscription>,
     _store_subscription: Subscription,
 }
@@ -296,6 +296,7 @@ impl Render for Sidebar {
         #[cfg(test)]
         crate::render_counts::count_render("sidebar", cx);
         self.window_id = window.window_handle().window_id().as_u64();
+        self.hairline = runner_app::ui::work_card::island_hairline(window);
         self.render_sidebar_contents(cx)
     }
 }

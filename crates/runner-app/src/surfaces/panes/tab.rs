@@ -97,11 +97,11 @@ impl NativeRoot {
             .gap_2()
             .border_b_1()
             .border_color(theme::border())
-            .rounded_tl(rems(11. / 16.))
+            .rounded_tl(rems(9. / 16.))
             .when(
                 !(self.chat_panel_is_open(cx)
                     && side_panel_available(self.settings(cx), PanelSurface::Chat)),
-                |header| header.rounded_tr(rems(11. / 16.)),
+                |header| header.rounded_tr(rems(9. / 16.)),
             )
             .children(sidebar_toggle)
             .children(sidebar_divider)
@@ -378,6 +378,7 @@ impl NativeRoot {
             });
 
         let Some(layout) = layout_opt else {
+            self.panes.clear_transition();
             let setup_visible = self.setup_visible(cx);
             let content = if setup_visible {
                 let task_pill_visible =
@@ -424,10 +425,15 @@ impl NativeRoot {
                 .min_h(px(0.))
                 .flex()
                 .flex_col()
-                .rounded(rems(12. / 16.))
-                .border_1()
-                .border_color(theme::border())
+                .rounded(rems(runner_app::ui::work_card::ISLAND_CORNER_RADIUS / 16.))
+                .border(runner_app::ui::work_card::island_hairline(window))
+                .border_color(runner_app::ui::work_card::island_border_color(false))
                 .bg(theme::bg())
+                .map(|page| {
+                    #[cfg(test)]
+                    let page = crate::theme_snapshot::note_fill("LAUNCHER_PAGE", page);
+                    page
+                })
                 .overflow_hidden()
                 .children(runner_app::ui::inset_banner_stack(launcher_banners, 8.))
                 .child(
@@ -472,9 +478,32 @@ impl NativeRoot {
             self.prune_pane_state(&layout);
         }
         self.panes.prune_maximized(&layout);
-        let pane_tree = match self.panes.maximized_leaf(&layout).cloned() {
-            Some(leaf) => self.render_pane_node(&PaneNode::Leaf(leaf), &layout, cx),
-            None => self.render_pane_node(&layout.root, &layout, cx),
+        let maximized_leaf = self.panes.maximized_leaf(&layout).cloned();
+        let active_transition = if maximized_leaf.is_some() {
+            self.panes.clear_transition();
+            None
+        } else {
+            self.panes.step_transition(
+                &layout,
+                cx.background_executor().now(),
+                crate::platform_ui::reduce_motion(cx),
+            )
+        };
+        let pane_animating = active_transition.is_some();
+        let allow_resize = !pane_animating;
+        self.panes.hairline = Some(runner_app::ui::work_card::island_hairline(window));
+        let pane_tree = match maximized_leaf {
+            Some(leaf) => {
+                self.render_pane_node(&PaneNode::Leaf(leaf), &layout, None, true, window, cx)
+            }
+            None => self.render_pane_node(
+                &layout.root,
+                &layout,
+                active_transition.as_ref(),
+                allow_resize,
+                window,
+                cx,
+            ),
         };
         let tab_archiving =
             split_tab_archiving(&layout, |id| self.sidebar_archiving_session(id, cx));
@@ -566,7 +595,7 @@ impl NativeRoot {
             Instant::now(),
             Duration::from_millis(CHAT_PANEL_TRANSITION_MS),
         );
-        if animating {
+        if animating || pane_animating {
             let weak = cx.weak_entity();
             window.on_next_frame(move |_, cx| {
                 let _ = weak.update(cx, |_, cx| cx.notify());

@@ -1034,6 +1034,7 @@ fn switch_theme_catalog_lists_all_twelve_themes_grouped_dark_then_light() {
         visible.groups[0].items[0].context.as_deref(),
         Some("Active")
     );
+    assert_eq!(visible.groups[0].items[1].label, "Catppuccin Mocha");
     assert_eq!(
         visible.groups[0].items[1].context.as_deref(),
         Some("Previewing · Enter to apply, Esc to revert")

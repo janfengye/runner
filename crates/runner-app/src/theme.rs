@@ -303,6 +303,7 @@ pub struct ThemeColors {
     pub sidebar: u32,
     pub sidebar_selected: u32,
     pub sidebar_selected_border: u32,
+    pub surface_selected: u32,
     pub fg: u32,
     pub fg_2: u32,
     pub fg_3: u32,
@@ -314,19 +315,20 @@ pub struct ThemeColors {
 }
 
 pub const CARBON: ThemeColors = ThemeColors {
-    bg: 0x15161b,
-    panel: 0x1d1e23,
-    raised: 0x272930,
-    seg_selected: 0x2e3038,
-    seg_selected_border: 0x3b3e48,
-    line: 0x272930,
-    line_strong: 0x2a2c33,
-    sidebar: 0x272930,
-    sidebar_selected: 0x333640,
-    sidebar_selected_border: 0x3b3e49,
+    bg: 0x1c1d23,
+    panel: 0x24262d,
+    raised: 0x2d2f38,
+    seg_selected: 0x363842,
+    seg_selected_border: 0x484b58,
+    line: 0x2b2d36,
+    line_strong: 0x393c47,
+    sidebar: 0x15161a,
+    sidebar_selected: 0x24262d,
+    sidebar_selected_border: 0x30323a,
+    surface_selected: 0x363842,
     fg: 0xdcdce0,
     fg_2: 0x9a9ba5,
-    fg_3: 0x5a5c66,
+    fg_3: 0x636570,
     accent: 0x00ff9c,
     accent_ink: 0x001f10,
     warn: 0xffb020,
@@ -342,9 +344,10 @@ pub const CATPPUCCIN_MOCHA: ThemeColors = ThemeColors {
     seg_selected_border: 0x5c5f77,
     line: 0x45475a,
     line_strong: 0x585b70,
-    sidebar: 0x313244,
-    sidebar_selected: 0x3b3d52,
-    sidebar_selected_border: 0x51546b,
+    sidebar: 0x181825,
+    sidebar_selected: 0x313244,
+    sidebar_selected_border: 0x36364c,
+    surface_selected: 0x585b70,
     fg: 0xcdd6f4,
     fg_2: 0xa6adc8,
     fg_3: 0x6c7086,
@@ -366,6 +369,7 @@ pub const RUNNER_LIGHT: ThemeColors = ThemeColors {
     sidebar: 0xe2e4e9,
     sidebar_selected: 0xd6d9e0,
     sidebar_selected_border: 0xcaced7,
+    surface_selected: 0xd6d9e0,
     fg: 0x1c1d22,
     fg_2: 0x5f616b,
     fg_3: 0x9a9ca6,
@@ -387,6 +391,7 @@ pub const CATPPUCCIN_LATTE: ThemeColors = ThemeColors {
     sidebar: 0xe6e9ef,
     sidebar_selected: 0xdce0ea,
     sidebar_selected_border: 0xc8ccda,
+    surface_selected: 0xdce0ea,
     fg: 0x4c4f69,
     fg_2: 0x6c6f85,
     fg_3: 0x8c8fa1,
@@ -405,9 +410,10 @@ pub const ROSE_PINE_MOON: ThemeColors = ThemeColors {
     seg_selected_border: 0x56526e,
     line: 0x393552,
     line_strong: 0x56526e,
-    sidebar: 0x2a273f,
-    sidebar_selected: 0x393552,
-    sidebar_selected_border: 0x44415a,
+    sidebar: 0x1b192b,
+    sidebar_selected: 0x2a273f,
+    sidebar_selected_border: 0x393552,
+    surface_selected: 0x44415a,
     fg: 0xe0def4,
     fg_2: 0x908caa,
     fg_3: 0x6e6a86,
@@ -426,9 +432,10 @@ pub const TOKYO_NIGHT: ThemeColors = ThemeColors {
     seg_selected_border: 0x474f72,
     line: 0x292e42,
     line_strong: 0x3b4261,
-    sidebar: 0x24283b,
-    sidebar_selected: 0x2f3549,
-    sidebar_selected_border: 0x414868,
+    sidebar: 0x13151f,
+    sidebar_selected: 0x24283b,
+    sidebar_selected_border: 0x323750,
+    surface_selected: 0x3b4261,
     fg: 0xc0caf5,
     fg_2: 0xa9b1d6,
     fg_3: 0x565f89,
@@ -447,9 +454,10 @@ pub const GRUVBOX_DARK: ThemeColors = ThemeColors {
     seg_selected_border: 0x625850,
     line: 0x3c3836,
     line_strong: 0x504945,
-    sidebar: 0x3c3836,
-    sidebar_selected: 0x504945,
-    sidebar_selected_border: 0x665c54,
+    sidebar: 0x1d2021,
+    sidebar_selected: 0x32302f,
+    sidebar_selected_border: 0x433e3c,
+    surface_selected: 0x504945,
     fg: 0xebdbb2,
     fg_2: 0xbdae93,
     fg_3: 0x928374,
@@ -468,9 +476,10 @@ pub const SOLARIZED_DARK: ThemeColors = ThemeColors {
     seg_selected_border: 0x1d5f6f,
     line: 0x0e4552,
     line_strong: 0x165361,
-    sidebar: 0x073642,
-    sidebar_selected: 0x0e4552,
-    sidebar_selected_border: 0x1b5a69,
+    sidebar: 0x002029,
+    sidebar_selected: 0x073642,
+    sidebar_selected_border: 0x124856,
+    surface_selected: 0x165363,
     fg: 0x93a1a1,
     fg_2: 0x839496,
     fg_3: 0x586e75,
@@ -492,6 +501,7 @@ pub const ROSE_PINE_DAWN: ThemeColors = ThemeColors {
     sidebar: 0xf2e9e1,
     sidebar_selected: 0xdfdad9,
     sidebar_selected_border: 0xcecacd,
+    surface_selected: 0xdfdad9,
     fg: 0x575279,
     fg_2: 0x797593,
     fg_3: 0x9893a5,
@@ -513,6 +523,7 @@ pub const TOKYO_NIGHT_DAY: ThemeColors = ThemeColors {
     sidebar: 0xd0d5e3,
     sidebar_selected: 0xc4c8da,
     sidebar_selected_border: 0xb2b7cc,
+    surface_selected: 0xc4c8da,
     fg: 0x3760bf,
     fg_2: 0x52629e,
     fg_3: 0x848cb5,
@@ -534,6 +545,7 @@ pub const GRUVBOX_LIGHT: ThemeColors = ThemeColors {
     sidebar: 0xebdbb2,
     sidebar_selected: 0xd5c4a1,
     sidebar_selected_border: 0xbdae93,
+    surface_selected: 0xd5c4a1,
     fg: 0x3c3836,
     fg_2: 0x665c54,
     fg_3: 0x928374,
@@ -555,6 +567,7 @@ pub const SOLARIZED_LIGHT: ThemeColors = ThemeColors {
     sidebar: 0xeee8d5,
     sidebar_selected: 0xe4dcc4,
     sidebar_selected_border: 0xd3cab1,
+    surface_selected: 0xe4dcc4,
     fg: 0x586e75,
     fg_2: 0x657b83,
     fg_3: 0x93a1a1,
@@ -776,6 +789,10 @@ pub fn sidebar_selected_border() -> Hsla {
     color(colors().sidebar_selected_border)
 }
 
+pub fn surface_selected() -> Hsla {
+    color(colors().surface_selected)
+}
+
 static GLASS: AtomicBool = AtomicBool::new(false);
 
 pub fn set_glass(glass: bool) {
@@ -801,7 +818,7 @@ pub fn chrome() -> Hsla {
             if active_variant().is_light() {
                 0.90
             } else {
-                0.88
+                0.89
             },
         )
     } else {
@@ -828,31 +845,26 @@ pub fn chrome_border() -> Hsla {
     }
 }
 
+/// Opaque under Glass too, so a selection reads the same over any wallpaper (#1649).
 pub fn chrome_selected() -> Hsla {
-    if is_glass() {
-        with_alpha(
-            if active_variant().is_light() {
-                text()
-            } else {
-                gpui::white()
-            },
-            if active_variant().is_light() {
-                0.047
-            } else {
-                0.071
-            },
-        )
-    } else {
-        sidebar_selected()
-    }
+    sidebar_selected()
 }
 
+/// The resting island rim, drawn as a hairline around sidebar selections.
 pub fn chrome_selected_border() -> Hsla {
-    if is_glass() {
-        chrome_border()
-    } else {
-        sidebar_selected_border()
-    }
+    with_alpha(
+        if active_variant().is_light() {
+            text()
+        } else {
+            gpui::white()
+        },
+        0.10,
+    )
+}
+
+/// An idle linked group's card, halfway between the sidebar and a selection.
+pub fn chrome_group() -> Hsla {
+    surface_tint(sidebar(), sidebar_selected(), 0.5)
 }
 
 pub fn chrome_hover() -> Hsla {
@@ -892,7 +904,7 @@ pub fn find_highlight() -> FindHighlight {
             tint: with_alpha(color(0xffb020), 0.25),
             current: color(0xffb020),
             outline: color(0xffd27a),
-            text: color(0x15161b),
+            text: color(0x18191f),
         }
     }
 }
@@ -1066,7 +1078,7 @@ mod tests {
             set_glass(true);
             assert_eq!(
                 chrome(),
-                with_alpha(sidebar(), if variant.is_light() { 0.90 } else { 0.88 })
+                with_alpha(sidebar(), if variant.is_light() { 0.90 } else { 0.89 })
             );
             assert_eq!(bg(), opaque_bg);
             assert_eq!(panel(), opaque_panel);
@@ -1145,6 +1157,7 @@ mod tests {
         }
         for dark in DarkTheme::ALL {
             assert!(!dark.variant().is_light(), "{dark:?}");
+            assert_eq!(DarkTheme::parse(dark.key()), Some(dark), "{dark:?}");
         }
     }
 
@@ -1188,6 +1201,7 @@ mod tests {
                 sidebar: 0xe2e4e9,
                 sidebar_selected: 0xd6d9e0,
                 sidebar_selected_border: 0xcaced7,
+                surface_selected: 0xd6d9e0,
                 fg: 0x1c1d22,
                 fg_2: 0x5f616b,
                 fg_3: 0x9a9ca6,
@@ -1198,8 +1212,118 @@ mod tests {
                 info: 0x0a8fb3,
             }
         );
-        assert_eq!(CARBON.seg_selected, 0x2e3038);
-        assert_eq!(CARBON.seg_selected_border, 0x3b3e48);
+        assert_eq!(CARBON.sidebar, 0x15161a);
+        assert_eq!(CARBON.bg, 0x1c1d23);
+        assert_eq!(CARBON.panel, 0x24262d);
+        assert_eq!(CARBON.raised, 0x2d2f38);
+        assert_eq!(CARBON.seg_selected, 0x363842);
+        assert_eq!(CARBON.seg_selected_border, 0x484b58);
+        assert_eq!(CARBON.surface_selected, 0x363842);
+        assert_eq!(CARBON.fg_3, 0x636570);
+    }
+
+    #[test]
+    fn sidebar_selection_is_an_opaque_chip_over_a_halfway_group_card() {
+        let _guard = crate::theme_snapshot::ThemeGuard::new();
+        let luminance = |color: Hsla| {
+            let color: gpui::Rgba = color.into();
+            let channel = |c: f32| {
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+        };
+        for glass in [false, true] {
+            set_glass(glass);
+            for variant in ThemeVariant::ALL {
+                set_active_variant(variant);
+                assert_eq!(chrome_selected(), sidebar_selected(), "{variant:?}");
+                assert_eq!(chrome_group().a, 1., "{variant:?}");
+                assert_eq!(chrome_selected_border().a, 0.10, "{variant:?}");
+                let (sidebar, group, selected) = (
+                    luminance(sidebar()),
+                    luminance(chrome_group()),
+                    luminance(chrome_selected()),
+                );
+                assert!(
+                    sidebar.min(selected) < group && group < sidebar.max(selected),
+                    "{variant:?}: the idle group card sits between the sidebar and a selection"
+                );
+            }
+        }
+        for dark in DarkTheme::ALL {
+            let colors = colors_for(dark.variant());
+            assert_eq!(colors.sidebar_selected, colors.panel, "{dark:?}");
+        }
+    }
+
+    #[test]
+    fn panel_menu_selection_and_highlight_lift_off_the_panel() {
+        let _guard = crate::theme_snapshot::ThemeGuard::new();
+        let luminance = |color: Hsla| {
+            let color: gpui::Rgba = color.into();
+            0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+        };
+        for variant in ThemeVariant::ALL {
+            set_active_variant(variant);
+            let panel = panel();
+            let selected = surface_tint(panel, surface_selected(), 1.);
+            let highlight = surface_tint(panel, surface_selected(), 0.6);
+            let lift = |color: Hsla| (luminance(color) - luminance(panel)).abs();
+            assert!(
+                lift(highlight) > 0. && lift(selected) > lift(highlight),
+                "{variant:?}: a panel menu's highlight and selection must lift off the panel"
+            );
+        }
+    }
+
+    #[test]
+    fn every_theme_elevates_workspace_over_a_darker_sidebar() {
+        fn luminance(hex: u32) -> f64 {
+            let channel = |shift: u32| {
+                let s = f64::from((hex >> shift) & 0xff) / 255.0;
+                if s <= 0.04045 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+
+        assert_eq!(DarkTheme::ALL.len(), 6);
+        assert_eq!(DarkTheme::ALL[0], DarkTheme::Runner);
+        for variant in ThemeVariant::ALL {
+            let colors = colors_for(variant);
+            assert!(
+                luminance(colors.sidebar) < luminance(colors.bg),
+                "{variant:?}: sidebar #{:06x} must be darker than bg #{:06x}",
+                colors.sidebar,
+                colors.bg
+            );
+            if variant.is_light() {
+                let floor = luminance(colors.bg)
+                    .min(luminance(colors.panel))
+                    .min(luminance(colors.raised));
+                assert!(
+                    luminance(colors.surface_selected) < floor,
+                    "{variant:?}: surface_selected #{:06x} must be darker than bg/panel/raised",
+                    colors.surface_selected
+                );
+            } else {
+                let ceiling = luminance(colors.bg)
+                    .max(luminance(colors.panel))
+                    .max(luminance(colors.raised));
+                assert!(
+                    luminance(colors.surface_selected) > ceiling,
+                    "{variant:?}: surface_selected #{:06x} must lift above bg/panel/raised",
+                    colors.surface_selected
+                );
+            }
+        }
     }
 
     #[test]
@@ -1313,14 +1437,14 @@ mod tests {
                 (0xffb020, 0.25),
                 0xffb020,
                 0xffd27a,
-                0x15161b,
+                0x18191f,
             ),
             (
                 ThemeVariant::CatppuccinMocha,
                 (0xffb020, 0.25),
                 0xffb020,
                 0xffd27a,
-                0x15161b,
+                0x18191f,
             ),
             (
                 ThemeVariant::RunnerLight,
@@ -1354,7 +1478,7 @@ mod tests {
     #[test]
     fn shipped_roles_match_react_tokens() {
         assert_eq!(CARBON.accent, 0x00ff9c);
-        assert_eq!(CATPPUCCIN_MOCHA.sidebar_selected, 0x3b3d52);
+        assert_eq!(CATPPUCCIN_MOCHA.sidebar_selected, 0x313244);
         assert_eq!(RUNNER_LIGHT.panel, 0xf8f8fa);
         assert_eq!(CATPPUCCIN_LATTE.sidebar_selected_border, 0xc8ccda);
     }
@@ -1399,17 +1523,17 @@ mod tests {
         let _scope = testing::scope();
 
         set_active_variant(ThemeVariant::Carbon);
-        assert_hex_close(surface_bg(danger()), 0x302229, 1, "carbon danger bg");
+        assert_hex_close(surface_bg(danger()), 0x372932, 1, "carbon danger bg");
         assert_hex_close(
             surface_border(danger()),
-            0x612c39,
+            0x663240,
             1,
             "carbon danger border",
         );
-        assert_hex_close(surface_bg(warning()), 0x302a23, 1, "carbon warn bg");
-        assert_hex_close(surface_border(warning()), 0x614a22, 1, "carbon warn border");
-        assert_hex_close(surface_bg(info()), 0x1f2f36, 1, "carbon info bg");
-        assert_hex_close(surface_border(info()), 0x265a65, 1, "carbon info border");
+        assert_hex_close(surface_bg(warning()), 0x37322c, 1, "carbon warn bg");
+        assert_hex_close(surface_border(warning()), 0x664f29, 1, "carbon warn border");
+        assert_hex_close(surface_bg(info()), 0x26363f, 1, "carbon info bg");
+        assert_hex_close(surface_border(info()), 0x2a5f6c, 1, "carbon info border");
 
         set_active_variant(ThemeVariant::RunnerLight);
         assert_hex_close(surface_bg(danger()), 0xf5e8ec, 1, "light danger bg");
@@ -1433,7 +1557,8 @@ mod tests {
                 let panel_contrast = contrast(palette.fg, palette.panel);
                 let bg_contrast = contrast(palette.fg, bg_hex);
                 let min_contrast = match variant {
-                    ThemeVariant::Carbon | ThemeVariant::RunnerLight => 10.0,
+                    ThemeVariant::RunnerLight => 10.0,
+                    ThemeVariant::Carbon => 9.0,
                     ThemeVariant::CatppuccinMocha | ThemeVariant::CatppuccinLatte => 4.5,
                     _ => (panel_contrast * 0.85).min(4.5),
                 };
