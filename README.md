@@ -117,6 +117,8 @@ If Runner is useful to you, consider supporting its ongoing development and main
 
 **Community-supported:** Grok Build, GitHub Copilot CLI, Cursor, OpenCode v2 and TRAE CLI (opt-in). They run chats and missions on a best-effort basis, and Runner relies mainly on community [issues](https://github.com/yicheng47/runner/issues/new) and pull requests to catch regressions and keep their adapters up to date.
 
+**Baseline:** oh-my-pi. Backed by Runner's generic zero-hooks adapter for chats and missions, without usage, accounts, MCP editing, native fork, in-app updates or live model discovery.
+
 Features and platform support vary by agent.
 
 [Agent setup, capabilities and platform notes →](./docs/guide/reference/supported-agents.md)
@@ -131,7 +133,7 @@ Ready-to-import `.crew.toml` templates live in [`examples/`](./examples/) across
 
 ## Acknowledgements
 
-- **[GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)** and **[gpui-pre](https://github.com/longbridge/gpui-kit)** — the UI uses a crates.io snapshot of Zed's GPU-accelerated UI framework. Thank you to the Zed team for building and open-sourcing GPUI, and to gpui-kit and Jason Lee (huacnlee) for publishing gpui-pre; Zed's terminal crates were the architectural reference for Runner's terminal split.
+- **[GPUI](https://github.com/zed-industries/gpui)** — Zed's GPU-accelerated Rust UI framework. Thank you to the Zed team for building and open-sourcing GPUI; Zed's terminal crates were the architectural reference for Runner's terminal split.
 - **[Ghostty / libghostty-vt](https://github.com/ghostty-org/ghostty)** (MIT) — the terminal emulation engine, VT parser, scrollback, selection, search and input encoders under every pane.
 - **[xterm.js](https://github.com/xtermjs/xterm.js)** — the procedural box-drawing glyph table is transcribed from the WebGL addon under its MIT notice (`crates/runner-app/LICENSE.xterm`).
 - **[Windows Terminal ConPTY](https://github.com/microsoft/terminal)** — Windows builds bundle Microsoft's `conpty.dll` and `OpenConsole.exe` under the MIT notice (`crates/runner-app/LICENSE.conpty`).

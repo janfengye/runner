@@ -117,6 +117,8 @@ https://github.com/user-attachments/assets/a45d2440-da17-4be4-8de5-0902f59eb1da
 
 **社区支持：** Grok Build、GitHub Copilot CLI、Cursor、OpenCode v2 和 TRAE CLI（按需启用）。它们按尽力支持原则运行聊天和任务，排查故障与适配上游变更主要依赖社区[提交 issue](https://github.com/yicheng47/runner/issues/new) 或 PR。
 
+**基础支持：** oh-my-pi。通过 Runner 的通用无钩子适配器运行聊天和任务，不提供用量指示器、多账户管理、MCP 配置编辑、原生分叉、应用内更新和动态模型发现。
+
 各 agent 的功能和平台支持有所不同。
 
 [Agent 安装、功能对比与平台说明 →](./docs/guide/reference/supported-agents.md)
@@ -131,7 +133,7 @@ https://github.com/user-attachments/assets/a45d2440-da17-4be4-8de5-0902f59eb1da
 
 ## 致谢
 
-- **[GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)** 与 **[gpui-pre](https://github.com/longbridge/gpui-kit)** — UI 使用 Zed GPU 加速 UI 框架的 crates.io 快照。感谢 Zed 团队构建并开源了 GPUI，感谢 gpui-kit 和 Jason Lee（huacnlee）发布 gpui-pre；Zed 的终端 crate 是 Runner 终端分层的架构参考。
+- **[GPUI](https://github.com/zed-industries/gpui)** — Zed 的 GPU 加速 Rust UI 框架。感谢 Zed 团队构建并开源了 GPUI；Zed 的终端 crate 是 Runner 终端分层的架构参考。
 - **[Ghostty / libghostty-vt](https://github.com/ghostty-org/ghostty)**（MIT）— 每一栏底下的终端仿真引擎、VT 解析器、回滚、选区、搜索与输入编码器。
 - **[xterm.js](https://github.com/xtermjs/xterm.js)** — 程序化绘制的制表符字形表按其 MIT 声明转录自 WebGL 插件（`crates/runner-app/LICENSE.xterm`）。
 - **[Windows Terminal ConPTY](https://github.com/microsoft/terminal)** — Windows 构建按 MIT 声明内置了微软的 `conpty.dll` 和 `OpenConsole.exe`（`crates/runner-app/LICENSE.conpty`）。
