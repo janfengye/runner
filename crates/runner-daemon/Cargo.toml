@@ -25,11 +25,13 @@ md-5 = "0.10"
 shlex = "2"
 sha2 = "0.10"
 futures-util = { version = "0.3", features = ["sink"] }
+if-addrs = "0.16"
 rand = "0.8"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 base64 = "0.22"
+zeroize = "1.8"
 rusqlite = { version = "0.32", features = ["bundled", "chrono", "serde_json", "trace"] }
 # Derived row<->struct mapping for the repo layer (impl 0021). 0.36.x is
 # the release whose rusqlite dependency is 0.32, matching the workspace
@@ -49,7 +51,7 @@ tempfile = "3"
 # inotify, on Windows to ReadDirectoryChangesW.
 notify = "6"
 schemars = "1"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "io-util", "sync", "signal", "time"] }
+tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "io-util", "sync", "signal", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 # Codex MCP config lives in ~/.codex/config.toml; toml_edit preserves
 # user-authored comments + formatting on round-trip writes.

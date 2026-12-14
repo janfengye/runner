@@ -90,10 +90,6 @@ async fn heartbeat_write_failures_release_local_access_removal_commands() {
             })
             .await;
             handle
-                .set_pin(remote::Secret("012345".into()))
-                .await
-                .unwrap();
-            handle
                 .record_paired(vec![7; 32], "test device".into())
                 .await
                 .unwrap();
@@ -433,7 +429,7 @@ impl Service {
                         listings.fetch_add(1, Ordering::SeqCst);
                         status = list_code.load(Ordering::SeqCst);
                         if status == 200 {
-                            serde_json::json!({"hosts":[{"id":"2","name":"Remote Peer","fingerprint":"peer-fp","online":true}]})
+                            serde_json::json!({"hosts":[{"id":"2","name":"Remote Peer","fingerprint":"630d cd29 66c4 3366 9112","online":true}]})
                         } else {
                             serde_json::json!({"code":"unavailable"})
                         }
@@ -1240,10 +1236,7 @@ async fn startup_failure_logs_reason_rejects_requests_and_never_replays_them() {
         .expect("remote task must recover when its secret store recovers");
         assert!(store.saved.get(store::IDENTITY_NAME).unwrap().is_none());
         assert!(matches!(handle.status().state, RemoteState::Off));
-        assert!(handle
-            .set_pin(remote::Secret("001234".into()))
-            .await
-            .is_ok());
+        assert!(handle.close_pairing_window().await.is_ok());
         handle.shutdown().await;
     }
 }
@@ -1398,11 +1391,8 @@ async fn delayed_start_and_signout_survive_the_client_transport_budget() {
         matches!(s.state, RemoteState::Connected { .. })
     })
     .await;
-    let original = core
-        .remote
-        .set_pin(remote::Secret("001234".into()))
-        .await
-        .unwrap();
+    let original = core.remote.trust();
+    assert!(original.fingerprint.is_some());
     let caller = client.clone();
     let (reset_done, reset_received) = std::sync::mpsc::channel();
     let reset = tokio::task::spawn_blocking(move || {
@@ -1417,13 +1407,13 @@ async fn delayed_start_and_signout_survive_the_client_transport_budget() {
         .unwrap()
         .unwrap();
     assert_eq!(snapshot, original);
-    let (pin_done, pin_received) = std::sync::mpsc::channel();
-    let queued_pin = tokio::task::spawn_blocking(move || {
-        let result = client.remote_set_pin(remote::Secret("903617".into()));
-        let _ = pin_done.send(());
+    let (close_done, close_received) = std::sync::mpsc::channel();
+    let queued_close = tokio::task::spawn_blocking(move || {
+        let result = client.remote_pair_close();
+        let _ = close_done.send(());
         result
     });
-    for received in [reset_received, pin_received] {
+    for received in [reset_received, close_received] {
         assert!(matches!(
             tokio::task::spawn_blocking(
                 move || received.recv_timeout(std::time::Duration::from_millis(100))
@@ -1436,57 +1426,99 @@ async fn delayed_start_and_signout_survive_the_client_transport_budget() {
     signout.release.add_permits(1);
     let reset = reset.await.unwrap().unwrap();
     assert_ne!(reset.fingerprint, original.fingerprint);
-    assert!(!reset.pin_set);
-    let updated = queued_pin.await.unwrap().unwrap();
-    assert_eq!(updated.fingerprint, reset.fingerprint);
-    assert!(updated.pin_set);
+    let closed_status = queued_close.await.unwrap().unwrap();
     assert_eq!(
-        Identity::load(store.as_ref())
-            .unwrap()
-            .unwrap()
-            .pin
-            .unwrap()
-            .0,
-        "903617"
+        closed_status.pairing_window,
+        remote::PairingWindowStatus::Closed
     );
     assert!(matches!(core.remote.status().state, RemoteState::Off));
     core.remote.shutdown().await;
 }
 
 #[tokio::test]
-async fn weak_pin_commands_are_allowed_without_unpairing_existing_devices() {
+async fn pairing_window_opens_regenerates_without_unpairing_and_closes_on_invalidation() {
+    let service = Service::new(vec!["approved"]).await;
     let root = tempfile::tempdir().unwrap();
     let store = Arc::new(store::MemoryStore::default());
-    let handle = spawn_with_store(
-        root.path().into(),
-        store.clone(),
-        crate::events::EventChannel::new(),
-    );
+    let events = crate::events::EventChannel::new();
+    let mut pushed = events.subscribe();
+    let handle = spawn_with_store(root.path().into(), store.clone(), events);
+    assert!(handle.open_pairing_window().await.is_err());
+
     handle
-        .set_pin(remote::Secret("019438".into()))
+        .start(Some(service.origin.clone()), false)
         .await
         .unwrap();
+    until(&handle, |s| {
+        matches!(s.state, RemoteState::Connected { .. })
+    })
+    .await;
     handle
         .record_paired(vec![3; 32], "Test device".into())
         .await
         .unwrap();
-    let before = handle.trust();
-    for pin in [
-        "000000", "123456", "111111", "121212", "654321", "112233", "123123",
-    ] {
-        let result = handle.set_pin(remote::Secret(pin.into())).await;
-        assert!(result.is_ok(), "six-digit PIN must remain valid");
-        assert!(handle.trust() == before);
-        assert!(
-            Identity::load(store.as_ref())
-                .unwrap()
-                .unwrap()
-                .pin
-                .unwrap()
-                .0
-                == pin
-        );
+    let before_trust = handle.trust();
+
+    let first = handle.open_pairing_window().await.unwrap();
+    let first_link = remote::PairingLink::parse(&first.link.0).unwrap();
+    assert_eq!(first.routes, vec![remote::RouteKind::Relay]);
+    assert_eq!(Some(first.fingerprint.clone()), before_trust.fingerprint);
+    assert_eq!(
+        handle.status().pairing_window,
+        remote::PairingWindowStatus::Open {
+            expires_at: first.expires_at,
+            routes: vec![remote::RouteKind::Relay],
+        }
+    );
+
+    // Regenerate rotates the secret without unpairing existing devices.
+    let second = handle.open_pairing_window().await.unwrap();
+    let second_link = remote::PairingLink::parse(&second.link.0).unwrap();
+    assert_ne!(first_link.secret.0, second_link.secret.0);
+    assert_eq!(handle.trust(), before_trust);
+
+    // Secrets never leak into status, trust, disk, Debug, or emitted events.
+    let status_json = serde_json::to_string(&handle.status()).unwrap();
+    let trust_json = serde_json::to_string(&handle.trust()).unwrap();
+    let disk_trust = std::fs::read_to_string(root.path().join("remote-trust.json")).unwrap();
+    let disk_remote = std::fs::read_to_string(root.path().join("remote.json")).unwrap();
+    for secret in [&first_link.secret.0, &second_link.secret.0] {
+        for text in [&status_json, &trust_json, &disk_trust, &disk_remote] {
+            assert!(!text.contains(secret));
+        }
+        assert!(!format!("{first:?}").contains(secret));
+        assert!(!format!("{second:?}").contains(secret));
     }
+    while let Ok(event) = pushed.try_recv() {
+        let debug = format!("{event:?}");
+        assert!(!debug.contains(&first_link.secret.0));
+        assert!(!debug.contains(&second_link.secret.0));
+    }
+
+    // Explicit close clears the window.
+    let closed = handle.close_pairing_window().await.unwrap();
+    assert_eq!(closed.pairing_window, remote::PairingWindowStatus::Closed);
+
+    // Pause closes an open window.
+    handle.open_pairing_window().await.unwrap();
+    let paused = handle.pause(true).await.unwrap();
+    assert_eq!(paused.pairing_window, remote::PairingWindowStatus::Closed);
+    assert!(handle.open_pairing_window().await.is_err());
+
+    // Resume, open, and verify reset_identity closes the window.
+    handle.pause(false).await.unwrap();
+    until(&handle, |s| {
+        matches!(s.state, RemoteState::Connected { .. })
+    })
+    .await;
+    handle.open_pairing_window().await.unwrap();
+    let reset = handle.reset_identity().await.unwrap();
+    assert_ne!(reset.fingerprint, before_trust.fingerprint);
+    assert_eq!(
+        handle.status().pairing_window,
+        remote::PairingWindowStatus::Closed
+    );
+
     handle.shutdown().await;
 }
 
@@ -1495,37 +1527,41 @@ async fn trust_commands_persist_without_exposing_secrets_and_reset_signs_out() {
     let service = Service::new(vec!["approved"]).await;
     let root = tempfile::tempdir().unwrap();
     let store = Arc::new(store::MemoryStore::default());
+    // Seed a 0.21.x identity with a legacy PIN and a locked v1 trust file.
+    let mut legacy_identity = Identity::generate().unwrap();
+    let original_fp = Some(remote::fingerprint(
+        &legacy_identity.host_key().unwrap().public,
+    ));
+    legacy_identity.pin = Some(remote::Secret("001234".into()));
+    legacy_identity.save(store.as_ref()).unwrap();
+    let raw_identity = store.get(store::IDENTITY_NAME).unwrap().unwrap();
+    std::fs::write(
+        root.path().join("remote-trust.json"),
+        r#"{"version":1,"devices":[],"failed_pins":5,"pin_locked":true}"#,
+    )
+    .unwrap();
+
     let events = crate::events::EventChannel::new();
     let mut pushed = events.subscribe();
     let handle = spawn_with_store(root.path().into(), store.clone(), events.clone());
-    assert!(handle
-        .record_paired(vec![3; 32], "Browser".into())
-        .await
-        .is_err());
-    let pin = "001234";
-    let trust = handle.set_pin(remote::Secret(pin.into())).await.unwrap();
-    let original = trust.fingerprint.clone();
-    assert!(trust.pin_set);
-    let identity = Identity::load(store.as_ref()).unwrap().unwrap();
-    assert_eq!(identity.pin.as_ref().unwrap().0, pin);
-    assert!(!format!("{identity:?}").contains(pin));
-    assert!(!format!("{:?}", Command::SetPin(remote::Secret(pin.into()))).contains(pin));
-    handle.record_failed_pin().await.unwrap();
+    // Link pairing succeeds even when a 0.21.x trust file had pin_locked: true, and preserves
+    // both the identity PIN and the PIN lock counter independently.
     handle
         .record_paired(vec![3; 32], "Browser".into())
         .await
         .unwrap();
-    assert_eq!(trust::Trust::load(root.path()).unwrap().failed_pins, 0);
-    handle
-        .set_pin(remote::Secret("903617".into()))
-        .await
-        .unwrap();
-    assert_eq!(handle.trust().devices.len(), 1);
-    for _ in 0..5 {
-        handle.record_failed_pin().await.unwrap();
-    }
+    assert_eq!(
+        store.get(store::IDENTITY_NAME).unwrap().unwrap(),
+        raw_identity
+    );
+    let saved_trust = trust::Trust::load(root.path()).unwrap();
+    assert_eq!(saved_trust.failed_pins, 5);
+    assert!(saved_trust.pin_locked);
+    assert_eq!(saved_trust.devices.len(), 1);
+    assert!(handle.trust().pin_set);
     assert!(handle.trust().pin_locked);
     handle.shutdown().await;
+
     let handle = spawn_with_store(root.path().into(), store.clone(), events);
     let trust_path = root.path().join("remote-trust.json");
     let persisted = std::fs::read(&trust_path).unwrap();
@@ -1535,14 +1571,22 @@ async fn trust_commands_persist_without_exposing_secrets_and_reset_signs_out() {
     );
     assert_eq!(std::fs::read(&trust_path).unwrap(), persisted);
     let restored = handle.trust();
+    assert_eq!(restored.fingerprint, original_fp);
+    assert!(restored.pin_set);
     assert!(restored.pin_locked);
     assert_eq!(restored.devices.len(), 1);
-    assert!(handle
-        .record_paired(vec![4; 32], "Other".into())
+    // Changing the PIN while locked keeps PIN entry locked and keeps paired devices paired.
+    let after_pin_change = handle
+        .set_pin(remote::Secret("654321".into()))
         .await
-        .is_err());
-    handle.unlock_pin().await.unwrap();
-    assert!(!handle.trust().pin_locked);
+        .unwrap();
+    assert!(after_pin_change.pin_set);
+    assert!(after_pin_change.pin_locked);
+    assert_eq!(after_pin_change.devices.len(), 1);
+    assert_eq!(trust::Trust::load(root.path()).unwrap().failed_pins, 5);
+    let after_unlock = handle.unlock_pin().await.unwrap();
+    assert!(after_unlock.pin_set);
+    assert!(!after_unlock.pin_locked);
     assert_eq!(trust::Trust::load(root.path()).unwrap().failed_pins, 0);
     let revoked = handle
         .revoke_device(restored.devices[0].fingerprint.clone())
@@ -1562,28 +1606,38 @@ async fn trust_commands_persist_without_exposing_secrets_and_reset_signs_out() {
         matches!(s.state, RemoteState::Connected { .. })
     })
     .await;
+    let opened = handle.open_pairing_window().await.unwrap();
+    let window_secret = remote::PairingLink::parse(&opened.link.0)
+        .unwrap()
+        .secret
+        .0
+        .clone();
     let public = serde_json::to_string(&handle.trust()).unwrap();
+    let status_json = serde_json::to_string(&handle.status()).unwrap();
     let persisted = std::fs::read_to_string(root.path().join("remote-trust.json")).unwrap();
-    for text in [&public, &persisted] {
-        assert!(!text.contains(pin));
-        assert!(!text.contains(&identity.key.0));
+    for text in [&public, &status_json, &persisted] {
+        assert!(!text.contains("001234"));
+        assert!(!text.contains("654321"));
+        assert!(!text.contains(&window_secret));
+        assert!(!text.contains(&legacy_identity.key.0));
     }
-    let mut saw_lock = false;
     while let Ok(event) = pushed.try_recv() {
         let debug = format!("{event:?}");
-        assert!(!debug.contains(pin));
-        assert!(!debug.contains(&identity.key.0));
-        if event.name == "remote/trust" && event.payload["pin_locked"] == true {
-            saw_lock = true;
-        }
+        assert!(!debug.contains("001234"));
+        assert!(!debug.contains("654321"));
+        assert!(!debug.contains(&window_secret));
+        assert!(!debug.contains(&legacy_identity.key.0));
     }
-    assert!(saw_lock);
     let reset = handle.reset_identity().await.unwrap();
-    assert_ne!(reset.fingerprint, original);
+    assert_ne!(reset.fingerprint, original_fp);
     assert!(!reset.pin_set);
     assert!(!reset.pin_locked);
     assert!(reset.devices.is_empty());
     assert!(matches!(handle.status().state, RemoteState::Off));
+    assert_eq!(
+        handle.status().pairing_window,
+        remote::PairingWindowStatus::Closed
+    );
     assert_eq!(service.signouts.load(Ordering::SeqCst), 1);
     assert!(store.get(&service.origin).unwrap().is_none());
     assert!(store.get(store::IDENTITY_NAME).unwrap().is_some());
@@ -1627,9 +1681,8 @@ async fn failed_reset_identity_save_preserves_trust_after_signout() {
     trust
         .record_paired(&[3; 32], "Browser".into(), Utc::now())
         .unwrap();
-    for _ in 0..5 {
-        trust.record_failed_pin();
-    }
+    trust.failed_pins = 5;
+    trust.pin_locked = true;
     trust.save(root.path()).unwrap();
     let trust_path = root.path().join("remote-trust.json");
     let original_trust = std::fs::read(&trust_path).unwrap();
@@ -1662,6 +1715,7 @@ async fn failed_reset_identity_save_preserves_trust_after_signout() {
 
 #[tokio::test]
 async fn trust_requests_round_trip_over_the_client_socket() {
+    let service = Service::new(vec!["approved"]).await;
     let root = socket_root();
     let mut core = crate::test_support::test_core_in(root.path().into());
     core.remote = spawn_with_store(
@@ -1672,21 +1726,16 @@ async fn trust_requests_round_trip_over_the_client_socket() {
     let server = SocketHarness::new(root.path(), core.clone()).await;
     let client = server.client(std::time::Duration::from_secs(10)).await;
     let handle = core.remote.clone();
+    let origin = service.origin.clone();
     tokio::task::spawn_blocking(move || {
+        assert!(client.remote_pair_open().is_err());
         assert_eq!(
-            client
-                .remote_set_pin(remote::Secret("0012345".into()))
-                .unwrap_err()
-                .message,
-            "The PIN must be exactly six digits."
+            client.remote_pair_close().unwrap().pairing_window,
+            remote::PairingWindowStatus::Closed
         );
-        assert!(!client.remote_trust().unwrap().pin_set);
-        let original = client
-            .remote_set_pin(remote::Secret("001234".into()))
-            .unwrap();
-        assert!(original.pin_set);
-        assert_eq!(client.remote_trust().unwrap(), original);
-        assert!(!client.remote_unlock_pin().unwrap().pin_locked);
+        assert!(client
+            .remote_pair_link(remote::Secret("not-a-link".into()))
+            .is_err());
         assert_eq!(
             client
                 .remote_revoke_device("unknown".into())
@@ -1694,9 +1743,44 @@ async fn trust_requests_round_trip_over_the_client_socket() {
                 .message,
             "No paired device has fingerprint unknown."
         );
+    })
+    .await
+    .unwrap();
+    handle.start(Some(origin), false).await.unwrap();
+    until(&handle, |s| {
+        matches!(s.state, RemoteState::Connected { .. })
+    })
+    .await;
+    let client = server.client(std::time::Duration::from_secs(10)).await;
+    tokio::task::spawn_blocking(move || {
+        let original = client.remote_trust().unwrap();
+        assert!(!original.pin_set);
+        assert!(!original.pin_locked);
+        assert!(client
+            .remote_set_pin(remote::Secret("12345".into()))
+            .is_err());
+        let with_pin = client
+            .remote_set_pin(remote::Secret("042819".into()))
+            .unwrap();
+        assert!(with_pin.pin_set);
+        assert!(!with_pin.pin_locked);
+        let unlocked = client.remote_unlock_pin().unwrap();
+        assert!(unlocked.pin_set);
+        assert!(!unlocked.pin_locked);
+        let opened = client.remote_pair_open().unwrap();
+        assert_eq!(Some(opened.fingerprint.clone()), original.fingerprint);
+        assert_eq!(opened.routes, vec![remote::RouteKind::Relay]);
+        let parsed = remote::PairingLink::parse(&opened.link.0).unwrap();
+        assert_eq!(parsed.fingerprint, opened.fingerprint);
+        let status = client.remote_status().unwrap();
+        assert!(matches!(
+            status.pairing_window,
+            remote::PairingWindowStatus::Open { .. }
+        ));
+        let closed = client.remote_pair_close().unwrap();
+        assert_eq!(closed.pairing_window, remote::PairingWindowStatus::Closed);
         let reset = client.remote_reset_identity().unwrap();
         assert_ne!(reset.fingerprint, original.fingerprint);
-        assert!(!reset.pin_set);
         assert_eq!(client.remote_trust().unwrap(), reset);
     })
     .await
@@ -1776,10 +1860,6 @@ async fn one_channels_stalled_socket_write_does_not_hold_another_channels_input(
         crate::events::EventChannel::new(),
     );
     handle.set_companion_core(fake.clone());
-    handle
-        .set_pin(remote::Secret("012345".into()))
-        .await
-        .unwrap();
     let device = remote::HostKey::generate().unwrap();
     handle
         .record_paired(device.public.to_vec(), "test".into())
@@ -2410,10 +2490,6 @@ async fn suspend_gap_across_channel_and_writer_wakeups_probes_within_three_secon
             },
         );
         handle.set_companion_core(fake.clone());
-        handle
-            .set_pin(remote::Secret("012345".into()))
-            .await
-            .unwrap();
         let device = remote::HostKey::generate().unwrap();
         handle
             .record_paired(device.public.to_vec(), "test".into())
@@ -2789,7 +2865,8 @@ async fn host_and_client_recover_when_proxy_shuts_down_or_switches_port_without_
     .await;
     let computers = handle.computers().await.unwrap();
     assert_eq!(computers.len(), 1);
-    assert_eq!(computers[0].id, "2");
+    assert_eq!(computers[0].id, "630d cd29 66c4 3366 9112");
+    assert_eq!(computers[0].relay_host_id.as_deref(), Some("2"));
     let credential =
         serde_json::from_slice::<store::Secrets>(&store.get(&service.origin).unwrap().unwrap())
             .unwrap()
@@ -3458,10 +3535,6 @@ async fn host_sleep_sends_close_away_before_ack_including_full_queue_and_blocked
         matches!(s.state, RemoteState::Connected { .. })
     })
     .await;
-    handle
-        .set_pin(remote::Secret("012345".into()))
-        .await
-        .unwrap();
 
     let (host_io, peer_io) = tokio::io::duplex(64 * 1024);
     let close_blocked = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -3566,10 +3639,6 @@ async fn host_sleep_stalled_flush_with_blocked_save_trust_distinguishes_ack_disp
         matches!(s.state, RemoteState::Connected { .. })
     })
     .await;
-    handle
-        .set_pin(remote::Secret("012345".into()))
-        .await
-        .unwrap();
 
     // Inject a permanently stalled writer socket with a drop detector covering BOTH split halves.
     let (host_io, _peer_io) = tokio::io::duplex(1024);
@@ -3948,10 +4017,6 @@ async fn host_coalesced_sleep_wake_and_expired_deadline_refresh_before_dial_and_
         matches!(s.state, RemoteState::Connected { .. })
     })
     .await;
-    handle
-        .set_pin(remote::Secret("012345".into()))
-        .await
-        .unwrap();
 
     // Part A: Coalesced Sleep -> Wake while worker is blocked in SaveTrust AND after the 1.2s
     // last_sleep_deadline has already elapsed.
@@ -4092,10 +4157,6 @@ async fn host_sleep_logout_reset_shutdown_restart_and_startup_dark_wake_recheck(
         matches!(s.state, RemoteState::Connected { .. })
     })
     .await;
-    handle
-        .set_pin(remote::Secret("012345".into()))
-        .await
-        .unwrap();
     handle
         .record_paired(vec![4; 32], "kept".into())
         .await
@@ -4245,13 +4306,22 @@ async fn independent_client_suspension_completes_while_host_is_in_preparation_an
         matches!(s.state, RemoteState::Connected { .. })
     })
     .await;
-    assert_eq!(handle.computers().await.unwrap().len(), 1);
+    let listed = handle.computers().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    let pair_link = remote::PairingLink {
+        fingerprint: listed[0].fingerprint.clone(),
+        secret: remote::Secret("AAAAAAAAAAAAAAAAAAAAAA".into()),
+        name: Some(listed[0].name.clone()),
+        lan: None,
+        tailscale: None,
+        port: remote::DEFAULT_DIRECT_PORT,
+        relay_host_id: listed[0].relay_host_id.clone(),
+        origin: service.origin.clone(),
+    }
+    .encode()
+    .unwrap();
     let pair_handle = handle.clone();
-    let pair_task = tokio::spawn(async move {
-        pair_handle
-            .pair("2".into(), remote::Secret("012345".into()))
-            .await
-    });
+    let pair_task = tokio::spawn(async move { pair_handle.pair_link(pair_link).await });
     tokio::time::timeout(Duration::from_secs(5), async {
         while service.client_upgrades.load(Ordering::SeqCst) == 0 {
             tokio::task::yield_now().await;
@@ -5930,10 +6000,6 @@ async fn host_pause_sends_closing_paused_on_every_channel_before_relay_close_and
         .await;
         let identity = store::Identity::load(store.as_ref()).unwrap().unwrap();
         let host_key = identity.host_key().unwrap();
-        handle
-            .set_pin(remote::Secret("012345".into()))
-            .await
-            .unwrap();
         let device = remote::HostKey::generate().unwrap();
         handle
             .record_paired(device.public.to_vec(), "test".into())
@@ -6083,4 +6149,480 @@ async fn host_pause_sends_closing_paused_on_every_channel_before_relay_close_and
             );
         }
     }
+}
+
+#[tokio::test]
+async fn lan_listener_stays_inactive_until_identity_and_trust_restore_succeeds() {
+    // 1. Hold worker startup at the preparation gate BEFORE identity/trust restore finishes (and
+    //    before any supervisor restart/reset can run). Observing the actual direct listener via
+    //    `trigger_rebind()` must report `Off` even though `DirectConfig` has `lan_enabled = true`;
+    //    once restore finishes, the listener activates and leaves `Off`.
+    let root = tempfile::tempdir().unwrap();
+    let mut cfg = direct_config::DirectConfig::default();
+    cfg.set_lan(true, None).unwrap();
+    cfg.save(root.path()).unwrap();
+
+    let prep_gate = TestGate::new();
+    let hooks = TestHooks::default();
+    *hooks.preparation_gate.lock().unwrap() = Some(prep_gate.clone());
+    let handle = spawn_with_signal(
+        root.path().into(),
+        Arc::new(store::MemoryStore::default()),
+        crate::events::EventChannel::new(),
+        Clock {
+            wall: None,
+            disable_native_watch: true,
+        },
+        transport::HttpClient::new(),
+        Arc::new(liveness::Signal::default()),
+        hooks,
+    );
+    tokio::time::timeout(Duration::from_secs(5), prep_gate.entered())
+        .await
+        .expect("worker must pause at preparation gate before restore");
+
+    let direct_listener = handle.direct_listener.as_ref().unwrap();
+    assert_eq!(
+        direct_listener.trigger_rebind().await.lan,
+        remote::LanListenerStatus::Off,
+        "direct listener must remain Off (lan_enabled=false) until identity/trust restore succeeds"
+    );
+    assert_eq!(handle.status().lan, remote::LanListenerStatus::Off);
+
+    // Release restore: listener must now configure lan_enabled=true and leave Off.
+    let mut status_rx = handle.status.clone();
+    prep_gate.release();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        status_rx.wait_for(|s| s.lan != remote::LanListenerStatus::Off),
+    )
+    .await
+    .expect("LAN listener must activate after identity/trust restore succeeds")
+    .unwrap();
+    assert_ne!(
+        direct_listener.trigger_rebind().await.lan,
+        remote::LanListenerStatus::Off,
+        "actual listener target must be enabled once restore completes"
+    );
+    handle.shutdown().await;
+
+    // 2. When identity/trust restore fails, the listener stays Off across restart cycles.
+    struct FailingStore;
+    impl store::SecretStore for FailingStore {
+        fn get(&self, _origin: &str) -> store::StoreResult<Option<Vec<u8>>> {
+            Err("keychain locked")
+        }
+        fn put(&self, _origin: &str, _value: &[u8]) -> store::StoreResult<()> {
+            Err("keychain locked")
+        }
+        fn delete(&self, _origin: &str) -> store::StoreResult<()> {
+            Err("keychain locked")
+        }
+    }
+
+    let failing_root = tempfile::tempdir().unwrap();
+    cfg.save(failing_root.path()).unwrap();
+    let failing = spawn_with_clock(
+        failing_root.path().into(),
+        Arc::new(FailingStore),
+        crate::events::EventChannel::new(),
+        Clock {
+            wall: None,
+            disable_native_watch: true,
+        },
+    );
+    let mut restarts = failing.restarts.clone();
+    tokio::time::timeout(Duration::from_secs(5), restarts.wait_for(|&n| n >= 1))
+        .await
+        .expect("failed restore should trigger a restart cycle")
+        .unwrap();
+    assert_eq!(
+        failing
+            .direct_listener
+            .as_ref()
+            .unwrap()
+            .trigger_rebind()
+            .await
+            .lan,
+        remote::LanListenerStatus::Off,
+        "LAN listener must stay Off while identity/trust restore fails"
+    );
+    failing.shutdown().await;
+}
+
+#[tokio::test]
+async fn pairing_window_reconciles_routes_and_closes_when_last_route_drops() {
+    let root = tempfile::tempdir().unwrap();
+    let pairing_window = pairing_window::PairingWindow::new();
+    let writes = std::sync::OnceLock::new();
+    let mut machine = Machine::default();
+    machine.set_identity(Some(store::Identity::generate().unwrap()));
+    let mut direct_config = direct_config::DirectConfig::default();
+    direct_config.set_lan(true, Some(41920)).unwrap();
+
+    // 1. LAN-only window closes immediately when the LAN listener loses its network (NoNetwork).
+    machine.status.lan = remote::LanListenerStatus::Listening {
+        interface: "en0".into(),
+        ipv4: "192.168.1.42".into(),
+        port: 41920,
+    };
+    let _opened = pairing_window.open(Utc::now(), vec![remote::RouteKind::Lan]);
+    assert!(pairing_window.secret_if_open().is_some());
+    let gen_before = machine.link_generation;
+    machine.status.lan = remote::LanListenerStatus::NoNetwork;
+    reconcile_pairing_window(
+        &mut machine,
+        &direct_config,
+        &pairing_window,
+        root.path(),
+        &writes,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        machine.status.pairing_window,
+        remote::PairingWindowStatus::Closed
+    );
+    assert!(
+        pairing_window.secret_if_open().is_none(),
+        "copied LAN-only secret must be invalidated when listener drops to NoNetwork"
+    );
+    assert_ne!(machine.link_generation, gen_before);
+
+    // 2. LAN + Relay window preserves the open secret on Relay when LAN turns off, then closes if Relay also pauses.
+    machine.status.lan = remote::LanListenerStatus::Listening {
+        interface: "en0".into(),
+        ipv4: "192.168.1.42".into(),
+        port: 41920,
+    };
+    machine.status.state = remote::RemoteState::Connected { since: Utc::now() };
+    machine.status.host_id = Some("42".into());
+    let opened = pairing_window.open(
+        Utc::now(),
+        vec![remote::RouteKind::Lan, remote::RouteKind::Relay],
+    );
+    direct_config.set_lan(false, None).unwrap();
+    machine.status.lan = remote::LanListenerStatus::Off;
+    reconcile_pairing_window(
+        &mut machine,
+        &direct_config,
+        &pairing_window,
+        root.path(),
+        &writes,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            &machine.status.pairing_window,
+            remote::PairingWindowStatus::Open { routes, .. } if routes == &[remote::RouteKind::Relay]
+        ),
+        "disabling LAN while Relay is active must keep window open with Relay only: {:?}",
+        machine.status.pairing_window
+    );
+    assert_eq!(
+        pairing_window.secret_if_open().map(|(_, g)| g),
+        Some(opened.generation),
+        "valid Relay route must retain the same pairing secret"
+    );
+
+    machine.status.state = remote::RemoteState::Paused;
+    reconcile_pairing_window(
+        &mut machine,
+        &direct_config,
+        &pairing_window,
+        root.path(),
+        &writes,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        machine.status.pairing_window,
+        remote::PairingWindowStatus::Closed
+    );
+    assert!(pairing_window.secret_if_open().is_none());
+
+    // 3. Tailscale-only window closes on Disconnected; LAN + Tailscale retains LAN when Tailscale disables.
+    let mut ts_cfg = direct_config::DirectConfig::default();
+    ts_cfg.set_tailscale(true, Some(41920)).unwrap();
+    machine.status.lan = remote::LanListenerStatus::Off;
+    machine.status.state = remote::RemoteState::Off;
+    machine.status.tailscale = remote::TailscaleListenerStatus::Listening {
+        interface: "utun4".into(),
+        magic_dns: Some("mac-studio.tail1a2b.ts.net".into()),
+        ipv4: "100.88.14.2".into(),
+        port: 41920,
+    };
+    let _opened = pairing_window.open(Utc::now(), vec![remote::RouteKind::Tailscale]);
+    let gen_before_ts = machine.link_generation;
+    machine.status.tailscale = remote::TailscaleListenerStatus::Disconnected;
+    reconcile_pairing_window(&mut machine, &ts_cfg, &pairing_window, root.path(), &writes)
+        .await
+        .unwrap();
+    assert_eq!(
+        machine.status.pairing_window,
+        remote::PairingWindowStatus::Closed
+    );
+    assert!(pairing_window.secret_if_open().is_none());
+    assert_ne!(machine.link_generation, gen_before_ts);
+
+    ts_cfg.set_lan(true, Some(41920)).unwrap();
+    machine.status.lan = remote::LanListenerStatus::Listening {
+        interface: "en0".into(),
+        ipv4: "192.168.1.42".into(),
+        port: 41920,
+    };
+    machine.status.tailscale = remote::TailscaleListenerStatus::Listening {
+        interface: "utun4".into(),
+        magic_dns: Some("mac-studio.tail1a2b.ts.net".into()),
+        ipv4: "100.88.14.2".into(),
+        port: 41920,
+    };
+    let opened_both = pairing_window.open(
+        Utc::now(),
+        vec![remote::RouteKind::Lan, remote::RouteKind::Tailscale],
+    );
+    ts_cfg.set_tailscale(false, None).unwrap();
+    machine.status.tailscale = remote::TailscaleListenerStatus::Off;
+    reconcile_pairing_window(&mut machine, &ts_cfg, &pairing_window, root.path(), &writes)
+        .await
+        .unwrap();
+    assert!(matches!(
+        &machine.status.pairing_window,
+        remote::PairingWindowStatus::Open { routes, .. } if routes == &[remote::RouteKind::Lan]
+    ));
+    assert_eq!(
+        pairing_window.secret_if_open().map(|(_, g)| g),
+        Some(opened_both.generation)
+    );
+}
+
+#[tokio::test]
+async fn set_tailscale_creates_identity_when_absent_and_never_replaces_load_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(store::MemoryStore::default());
+    let handle = spawn_with_clock(
+        dir.path().to_path_buf(),
+        store.clone(),
+        crate::events::EventChannel::new(),
+        Clock {
+            wall: None,
+            disable_native_watch: true,
+        },
+    );
+    assert!(handle.trust().fingerprint.is_none());
+    let status = handle.set_tailscale(true, Some(41931)).await.unwrap();
+    assert_eq!(status.direct_port, 41931);
+    assert!(status.fingerprint.is_some());
+    assert_eq!(status.fingerprint, handle.trust().fingerprint);
+    let saved = direct_config::DirectConfig::load(dir.path()).unwrap();
+    assert!(saved.tailscale_enabled);
+    assert_eq!(saved.direct_port, 41931);
+
+    let off = handle.set_tailscale(false, None).await.unwrap();
+    assert_eq!(off.tailscale, remote::TailscaleListenerStatus::Off);
+    assert!(off.fingerprint.is_none());
+    handle.shutdown().await;
+
+    // Keychain load error during set_tailscale must never overwrite an existing identity.
+    struct FailingIdentityStore;
+    impl store::SecretStore for FailingIdentityStore {
+        fn get(&self, key: &str) -> store::StoreResult<Option<Vec<u8>>> {
+            if key == "host-identity" {
+                Err("keychain locked")
+            } else {
+                Ok(None)
+            }
+        }
+        fn put(&self, _key: &str, _value: &[u8]) -> store::StoreResult<()> {
+            panic!("set_tailscale must never overwrite identity after a load error");
+        }
+        fn delete(&self, _key: &str) -> store::StoreResult<()> {
+            Ok(())
+        }
+    }
+    let fail_dir = tempfile::tempdir().unwrap();
+    let failing = spawn_with_clock(
+        fail_dir.path().to_path_buf(),
+        Arc::new(FailingIdentityStore),
+        crate::events::EventChannel::new(),
+        Clock {
+            wall: None,
+            disable_native_watch: true,
+        },
+    );
+    let err = failing.set_tailscale(true, None).await.unwrap_err();
+    assert!(!err.is_empty());
+    failing.shutdown().await;
+}
+
+#[tokio::test]
+async fn pausing_relay_with_enabled_but_unavailable_tailscale_sends_paused_and_closes_window() {
+    use runner_core::companion::{
+        channel::{self, BrowserConnect, NoiseKeys, Records},
+        Closing, ClosingReason, HostMessage,
+    };
+
+    let service = Service::new(vec![]).await;
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(store::MemoryStore::default());
+    let hooks = TestHooks {
+        tailscale_disconnected_override: true,
+        ..Default::default()
+    };
+    let handle = spawn_with_signal(
+        root.path().into(),
+        store.clone(),
+        crate::events::EventChannel::new(),
+        Clock {
+            wall: None,
+            disable_native_watch: true,
+        },
+        transport::HttpClient::new(),
+        Arc::new(liveness::Signal::default()),
+        hooks,
+    );
+    handle.set_companion_core(Arc::new(crate::companion::tests::Fake::default()));
+    handle
+        .start(Some(service.origin.clone()), false)
+        .await
+        .unwrap();
+    until(&handle, |s| {
+        matches!(s.state, RemoteState::Connected { .. })
+    })
+    .await;
+
+    // Enable Tailscale in DirectConfig, while the listener deterministically reports Disconnected.
+    let ts_status = handle.set_tailscale(true, None).await.unwrap();
+    assert_eq!(
+        ts_status.tailscale,
+        remote::TailscaleListenerStatus::Disconnected,
+        "test hook must keep Tailscale enabled in config but not ready"
+    );
+
+    // Open a pairing window (active on Relay only) and attach an authenticated Relay channel.
+    let opened = handle.open_pairing_window().await.unwrap();
+    assert_eq!(opened.routes, vec![remote::RouteKind::Relay]);
+    assert!(handle.pairing_window.secret_if_open().is_some());
+
+    let identity = store::Identity::load(store.as_ref()).unwrap().unwrap();
+    let host_key = identity.host_key().unwrap();
+    let device = remote::HostKey::generate().unwrap();
+    handle
+        .record_paired(device.public.to_vec(), "test".into())
+        .await
+        .unwrap();
+    let (host, peer) = tokio::io::duplex(1024 * 1024);
+    let host = tokio_tungstenite::WebSocketStream::from_raw_socket(
+        Box::new(host) as Box<dyn transport::Connection>,
+        Role::Client,
+        None,
+    )
+    .await;
+    let mut peer =
+        tokio_tungstenite::WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+    handle
+        .request(Command::TestSocket(transport::TestSocket(Box::new(host))))
+        .await
+        .unwrap();
+
+    let mut records = tokio::time::timeout(Duration::from_secs(5), async {
+        peer.send(Message::Text(
+            "{\"type\":\"channelOpen\",\"channel\":1}".into(),
+        ))
+        .await
+        .unwrap();
+        let (connect, first) = BrowserConnect::start(
+            NoiseKeys {
+                private: &device.private,
+                fixed_ephemeral: None,
+            },
+            &host_key.public,
+        )
+        .unwrap();
+        peer.send(Message::Binary(channel::wrap(1, &first).into()))
+            .await
+            .unwrap();
+        let Message::Binary(accept) = peer.next().await.unwrap().unwrap() else {
+            panic!("accept required");
+        };
+        let (ch, accept) = channel::unwrap(&accept).unwrap();
+        assert_eq!(ch, 1);
+        let mut records = Records::new(connect.accept(accept).unwrap());
+        records
+            .queue(br#"{"type":"hello","versions":[1],"client":"test","build":"test"}"#.to_vec())
+            .unwrap();
+        peer.send(Message::Binary(
+            channel::wrap(1, &records.next_frame().unwrap().unwrap()).into(),
+        ))
+        .await
+        .unwrap();
+        loop {
+            let Message::Binary(bytes) = peer.next().await.unwrap().unwrap() else {
+                panic!("welcome required");
+            };
+            let (ch, frame) = channel::unwrap(&bytes).unwrap();
+            assert_eq!(ch, 1);
+            if let Some(payload) = records.receive(frame).unwrap() {
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&payload).unwrap()["type"],
+                    "welcome"
+                );
+                records.handled();
+                break;
+            }
+        }
+        records
+    })
+    .await
+    .unwrap();
+
+    // Pause Relay while Tailscale is enabled in config but Disconnected -> must send Closing(Paused),
+    // close the pairing window, and invalidate the copied pairing secret!
+    let caller = handle.clone();
+    let pause_task = tokio::spawn(async move { caller.pause(true).await.unwrap() });
+    let mut closing_reason = None;
+    let mut saw_close = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(frame) = peer.next().await {
+            match frame.unwrap() {
+                Message::Binary(bytes) => {
+                    let (ch, payload) = channel::unwrap(&bytes).unwrap();
+                    assert_eq!(ch, 1);
+                    if let Some(msg) = records.receive(payload).unwrap() {
+                        let decoded: HostMessage = serde_json::from_slice(&msg).unwrap();
+                        records.handled();
+                        if let HostMessage::Closing(Closing { reason }) = decoded {
+                            closing_reason = Some(reason);
+                        }
+                    }
+                }
+                Message::Close(_) => {
+                    saw_close = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    pause_task.await.unwrap();
+
+    assert!(saw_close, "relay socket must close cleanly on pause");
+    assert_eq!(
+        closing_reason,
+        Some(ClosingReason::Paused),
+        "pausing Relay with only a Disconnected Tailscale toggle must send Closing(Paused), not RouteDisabled"
+    );
+    assert_eq!(
+        handle.status().pairing_window,
+        remote::PairingWindowStatus::Closed,
+        "pausing Relay with no ready direct route must close the pairing window"
+    );
+    assert!(
+        handle.pairing_window.secret_if_open().is_none(),
+        "pairing secret must be invalidated when pausing the last ready route"
+    );
+    handle.shutdown().await;
 }
