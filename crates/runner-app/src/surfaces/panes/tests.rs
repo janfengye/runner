@@ -8771,9 +8771,14 @@ fn native_os_reduce_motion_preference_settles_split_on_first_frame() {
     let _ = visual.update(|window, cx| window.simulate_next_frame(cx));
     visual.run_until_parked();
     assert!(
-        cx.read(|cx| cx.reduce_motion()),
-        "NativeRoot::new must sync GPUI's reduce_motion flag from the native OS preference"
+        cx.read(crate::platform_ui::reduce_motion),
+        "native OS reduce_motion preference must be active through platform_ui::reduce_motion"
     );
+    assert!(
+        !cx.read(|cx| cx.reduce_motion()),
+        "NativeRoot::new must keep GPUI's global reduce_motion false so spinners continue animating"
+    );
+    let initial_p1 = visual.debug_bounds("PANE_ISLAND:p1").unwrap();
 
     let incoming = window
         .update(&mut visual, |root, window, cx| {
@@ -8792,6 +8797,21 @@ fn native_os_reduce_motion_preference_settles_split_on_first_frame() {
     let p1 = visual.debug_bounds("PANE_ISLAND:p1").unwrap();
     let p2 = visual.debug_bounds(incoming_selector).unwrap();
     assert!((p1.size.width - p2.size.width).abs() < px(2.));
+
+    window
+        .update(&mut visual, |root, window, cx| {
+            root.close_pane(&incoming, window, cx);
+            assert!(root.panes.transition.is_none());
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert_eq!(
+        visual.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+    assert!(visual.debug_bounds("CLOSING_PANE_GHOST").is_none());
+    let restored_p1 = visual.debug_bounds("PANE_ISLAND:p1").unwrap();
+    assert!((restored_p1.size.width - initial_p1.size.width).abs() < px(2.));
 
     window
         .update(&mut visual, |_, window, _| window.remove_window())
@@ -9226,7 +9246,11 @@ fn runner_light_session_pane_blends_with_cream_terminal_while_launcher_stays_coo
     );
     assert_eq!(
         crate::theme_snapshot::recorded_border("PANE_ISLAND_FOCUSED"),
-        Some(runner_app::ui::work_card::island_border_color(true))
+        Some(
+            visual.update(|window, _| {
+                runner_app::ui::work_card::island_border_color(true, window)
+            })
+        )
     );
     assert!(visual.debug_bounds("SIDEBAR_NEW_TAB").is_some());
     assert_eq!(
@@ -9268,7 +9292,11 @@ fn runner_light_session_pane_blends_with_cream_terminal_while_launcher_stays_coo
     );
     assert_eq!(
         crate::theme_snapshot::recorded_border("PANE_ISLAND_FOCUSED"),
-        Some(runner_app::ui::work_card::island_border_color(true))
+        Some(
+            visual.update(|window, _| {
+                runner_app::ui::work_card::island_border_color(true, window)
+            })
+        )
     );
     assert_eq!(
         crate::theme_snapshot::recorded_text("SIDEBAR_NEW_TAB_ICON"),

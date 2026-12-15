@@ -51,15 +51,7 @@ impl NativeRoot {
                 .is_some_and(|entry| entry.status == SessionStatus::Running);
             let mark_label = entry
                 .as_ref()
-                .map(|entry| {
-                    entry.label(
-                        self.remote_client
-                            .is_local()
-                            .then(|| self.attached_title(&entry.session_id, cx))
-                            .flatten()
-                            .as_deref(),
-                    )
-                })
+                .map(|entry| entry.label(self.attached_title(&entry.session_id, cx).as_deref()))
                 .unwrap_or_else(|| crate::i18n::text("launcher.new").into());
             let drag_pane = pane_id.clone();
             let drag_session = entry.as_ref().map(|entry| entry.session_id.clone());
@@ -125,11 +117,7 @@ impl NativeRoot {
                 ));
             let (identity, lifecycle_control) = if let Some(entry) = entry.as_ref() {
                 let session_id = entry.session_id.clone();
-                let live = self
-                    .remote_client
-                    .is_local()
-                    .then(|| self.attached_title(&session_id, cx))
-                    .flatten();
+                let live = self.attached_title(&session_id, cx);
                 let label = entry.label(live.as_deref());
                 let shell = entry.identity.runtime == "shell";
                 let status = self
@@ -629,6 +617,7 @@ impl NativeRoot {
             let terminal_background =
                 crate::terminal::element::to_hsla(terminal_style.palette.background, 1.);
             let inner_radius = runner_app::ui::work_card::island_inner_corner_radius(window);
+            let mut find_bar = None;
             let terminal_surface = if secondary_state.secondary
                 && (self.remote_client.is_active()
                     || self
@@ -717,7 +706,8 @@ impl NativeRoot {
                                 ))
                         },
                     );
-                crate::terminal::find::with_find_bar(surface, &terminal_find)
+                find_bar = Some(crate::terminal::find::find_bar(&terminal_find));
+                surface.into_any_element()
             } else {
                 div()
                     .absolute()
@@ -935,6 +925,21 @@ impl NativeRoot {
                 .rounded_b(inner_radius)
                 .bg(terminal_background)
                 .child(terminal_surface)
+                .when(
+                    interactive && self.remote_client.is_local() && overlay_element.is_none(),
+                    |body| {
+                        let needs_you = self
+                            .app_store
+                            .read(cx)
+                            .session_statuses
+                            .get(&session_id)
+                            .is_some_and(|status| status.observation.needs_you());
+                        body.children(self.attached.get(&session_id).and_then(|chat| {
+                            crate::terminal::delivery::pill(&chat.terminal, None, needs_you)
+                        }))
+                    },
+                )
+                .children(find_bar)
                 .children(overlay_element);
             #[cfg(test)]
             let pane_body =
@@ -1002,7 +1007,9 @@ impl NativeRoot {
             .overflow_hidden()
             .rounded(rems(runner_app::ui::work_card::ISLAND_CORNER_RADIUS / 16.))
             .border(runner_app::ui::work_card::island_hairline(window))
-            .border_color(runner_app::ui::work_card::island_border_color(focused))
+            .border_color(runner_app::ui::work_card::island_border_color(
+                focused, window,
+            ))
             .bg(pane_bg)
             .map(|island| {
                 #[cfg(test)]

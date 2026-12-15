@@ -543,6 +543,7 @@ impl Transport for Fake {
         Ok(TerminalAttachment {
             subscriber_id: 17,
             snapshot: TerminalSnapshot {
+                graphics_owner: false,
                 seq: 1,
                 activity: None,
                 format: Default::default(),
@@ -1020,12 +1021,7 @@ fn cached_row_menus_follow_a_language_change() {
         english,
         [
             vec!["Fingerprint", "Revoke incoming access"],
-            vec![
-                "Fingerprint",
-                "Routes",
-                "Edit direct address…",
-                "Forget computer"
-            ],
+            vec!["Fingerprint", "Routes & addresses", "Forget computer"],
         ]
     );
     let (chinese_menus, chinese) = render(&mut cx, Locale::SimplifiedChinese);
@@ -1033,7 +1029,7 @@ fn cached_row_menus_follow_a_language_change() {
         chinese,
         [
             vec!["指纹", "撤销访问权限"],
-            vec!["指纹", "线路", "编辑直连地址…", "忘记电脑"],
+            vec!["指纹", "线路与地址", "忘记电脑"],
         ]
     );
     let mut kept: Vec<_> = english_menus.iter().map(|menu| menu.entity_id()).collect();
@@ -3680,6 +3676,65 @@ fn every_connection_state_has_a_host_tone_and_a_row_label() {
 }
 
 #[test]
+fn picker_keeps_self_first_and_directory_order_within_online_and_offline_peers() {
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, _fake, clients) = fixture(&mut cx, temp.path());
+    let window = add_window(&mut cx, &store, temp.path(), "picker-order");
+    clients.update(&mut cx, |clients, _| {
+        clients.computers = vec![
+            Computer {
+                id: "offline".into(),
+                ..Default::default()
+            },
+            Computer {
+                id: "unpaired".into(),
+                online: true,
+                ..Default::default()
+            },
+            Computer {
+                id: "direct".into(),
+                paired: true,
+                lan_endpoint: Some(runner_core::remote::DirectEndpoint {
+                    address: "192.168.1.42".into(),
+                    port: 41920,
+                }),
+                ..Default::default()
+            },
+            Computer {
+                id: "self".into(),
+                is_self: true,
+                ..Default::default()
+            },
+            Computer {
+                id: "connected".into(),
+                paired: true,
+                online: true,
+                active_route: Some(runner_core::remote::RouteKind::Tailscale),
+                ..Default::default()
+            },
+        ];
+    });
+    let (_, entries) = window
+        .read_with(&cx, |root, cx| {
+            root.remote_client.switch_computer_entries(cx)
+        })
+        .unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.computer.id.as_str())
+            .collect::<Vec<_>>(),
+        ["self", "unpaired", "connected", "offline", "direct"]
+    );
+    assert!(entries[0].current);
+    assert!(entries[1].unpaired);
+    assert!(entries[3].offline);
+    assert!(!entries[4].offline);
+}
+
+#[test]
 fn picker_status_precedes_unpaired_detail_from_directory() {
     for (locale, online, offline) in [
         (
@@ -6024,6 +6079,102 @@ fn two_tab_overview() -> Overview {
     session.title = "Session B".into();
     data.sessions.insert("b".into(), session);
     data
+}
+
+#[test]
+fn remote_tab_shortcuts_keep_keyboard_focus_across_first_attach_and_repeat_visits() {
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    cx.update(|cx| {
+        crate::keymap::install_bindings(
+            cx,
+            &crate::keymap::KeymapOverrides::new(),
+            crate::keymap::TerminalCtrlKeys::RunnerFirst,
+            false,
+        )
+    });
+    let (store, fake, _) = fixture(&mut cx, temp.path());
+    fake.set_overview(two_tab_overview());
+    let window = add_window(&mut cx, &store, temp.path(), "remote-shortcut-focus");
+    window.update(&mut cx, choose_host).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    visual.update(|window, _| window.activate_window());
+    let wait_focused = |visual: &mut VisualTestContext, id: &str| {
+        wait_until(visual, &format!("remote terminal {id} focused"), |visual| {
+            window
+                .update(visual, |root, window, _| {
+                    root.active_focused_session_id().as_deref() == Some(id)
+                        && root
+                            .remote_client
+                            .remote_terminal_focus(id)
+                            .is_some_and(|focus| focus.is_focused(window))
+                })
+                .unwrap()
+        });
+    };
+    wait_focused(&mut visual, "s");
+
+    visual.simulate_keystrokes(&crate::keymap::platform_default("shift-cmd-p"));
+    for shortcut in ["cmd-2", "cmd-3"] {
+        visual.simulate_keystrokes(&crate::keymap::platform_default(shortcut));
+        wait_until(
+            &mut visual,
+            "palette keeps focus on the original chat",
+            |visual| {
+                window
+                    .update(visual, |root, window, cx| {
+                        let palette = root.command_palette.read(cx);
+                        palette.is_open()
+                            && palette.input_focused_for_test(window, cx)
+                            && root.active_focused_session_id().as_deref() == Some("s")
+                    })
+                    .unwrap()
+            },
+        );
+    }
+    visual.simulate_keystrokes("escape");
+    wait_focused(&mut visual, "s");
+
+    fake.fail_attach.store(true, Ordering::SeqCst);
+    visual.simulate_keystrokes(&crate::keymap::platform_default("cmd-2"));
+    wait_until(&mut visual, "focus without a terminal", |visual| {
+        window
+            .update(visual, |root, window, _| {
+                root.remote_client.remote_terminal_failed("b") && root.chat_focus.is_focused(window)
+            })
+            .unwrap()
+    });
+    fake.fail_attach.store(false, Ordering::SeqCst);
+    visual.simulate_keystrokes(&crate::keymap::platform_default("cmd-1"));
+    wait_focused(&mut visual, "s");
+
+    for _ in 0..2 {
+        visual.simulate_keystrokes(&crate::keymap::platform_default("cmd-2"));
+        wait_focused(&mut visual, "b");
+        visual.simulate_keystrokes(&crate::keymap::platform_default("cmd-3"));
+        wait_until(&mut visual, "remote mission feed focused", |visual| {
+            window
+                .update(visual, |root, window, cx| {
+                    root.remote_client
+                        .remote_mission_workspace()
+                        .is_some_and(|workspace| {
+                            workspace
+                                .read(cx)
+                                .has_neutral_remote_focus(window.focused(cx).as_ref())
+                        })
+                })
+                .unwrap()
+        });
+        visual.simulate_keystrokes(&crate::keymap::platform_default("cmd-1"));
+        wait_focused(&mut visual, "s");
+    }
+    visual.simulate_keystrokes("x");
+    wait_until(
+        &mut visual,
+        "keystroke delivered to the selected tab",
+        |_| fake.input.lock().unwrap().as_slice() == [("remote:host:s".into(), b"x".to_vec())],
+    );
 }
 
 #[test]
@@ -18989,4 +19140,760 @@ fn forgotten_lan_only_peer_re_pairs_from_remaining_window_and_retry_survives_for
         pairing::PairState::refusal("This pairing link has no reachable route.", false),
         pairing::PairState::NoRelayRoute
     );
+}
+
+#[test]
+fn remote_shell_live_titles_prefer_attached_mirror_and_respect_pinned_rename() {
+    use runner_core::protocol::terminal::TerminalFrame;
+    use std::time::Duration;
+
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, fake, _) = fixture(&mut cx, temp.path());
+    let mut data = overview();
+    data.tabs[0].name.clear();
+    let shell = data.sessions.get_mut("s").unwrap();
+    shell.kind = runner_core::companion::SessionKind::Shell;
+    shell.runtime = None;
+    shell.title = "newsboat".into();
+    shell.default_title = Some("zsh".into());
+    shell.title_pinned = None;
+    fake.set_overview(data.clone());
+
+    let window = add_window(&mut cx, &store, temp.path(), "remote-shell-live-title");
+    window.update(&mut cx, choose_host).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    wait_until(&mut visual, "remote shell mirror attached", |visual| {
+        visual.executor().advance_clock(Duration::from_millis(4));
+        visual.run_until_parked();
+        window
+            .read_with(visual, |root, _| {
+                root.remote_client
+                    .workspace()
+                    .and_then(|ws| ws.terminals.get("s"))
+                    .is_some_and(|pane| pane.attachment.terminal.viewer_count() > 0)
+            })
+            .unwrap()
+    });
+    fake.frame_entries.lock().unwrap()[0].recv().unwrap();
+
+    // 0. Before any OSC 2 arrives on the remote stream, the host overview's live title stays visible.
+    wait_until(
+        &mut visual,
+        "host overview live title preserved",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(4));
+            visual.run_until_parked();
+            visual.debug_bounds("PANE_TITLE:newsboat").is_some()
+        },
+    );
+
+    // 1. Empty OSC 2 on the stream clears the overview title immediately to `default_title` (`zsh`).
+    fake.frame_senders.lock().unwrap()[0]
+        .send(Ok(TerminalFrame::Output {
+            seq: fake.next_seq(),
+            bytes: b"\x1b]2;\x1b\\".to_vec().into(),
+        }))
+        .unwrap();
+    wait_until(&mut visual, "empty OSC 2 clears overview title", |visual| {
+        visual.executor().advance_clock(Duration::from_millis(4));
+        visual.run_until_parked();
+        visual.debug_bounds("PANE_TITLE:zsh").is_some()
+    });
+
+    // 2. Live OSC 2 in remote output stream updates attached_title and pane header label immediately.
+    fake.frame_senders.lock().unwrap()[0]
+        .send(Ok(TerminalFrame::Output {
+            seq: fake.next_seq(),
+            bytes: b"\x1b]2;\xe2\xa0\x8b Fix OSC 133 | runner\x1b\\"
+                .to_vec()
+                .into(),
+        }))
+        .unwrap();
+    wait_until(&mut visual, "remote OSC 2 live title rendered", |visual| {
+        visual.executor().advance_clock(Duration::from_millis(4));
+        visual.run_until_parked();
+        visual
+            .debug_bounds("PANE_TITLE:⠋ Fix OSC 133 | runner")
+            .is_some()
+            && visual
+                .debug_bounds("SIDEBAR_ITEM_TITLE:⠋ Fix OSC 133 | runner")
+                .is_some()
+    });
+
+    // 2b. While live VT title is active, a host overview title update refreshes the sidebar's
+    //     cached remote_sessions quietly; a subsequent resync clears live_title so both pane
+    //     header and sidebar fall back to the fresh overview title rather than the stale one.
+    let mut refreshed = data.clone();
+    refreshed.sessions.get_mut("s").unwrap().title = "htop".into();
+    fake.set_overview(refreshed);
+    wait_until(
+        &mut visual,
+        "overview title cached silently while live mirror title wins",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(4));
+            visual.run_until_parked();
+            window
+                .read_with(visual, |root, _| {
+                    root.remote_client
+                        .workspace()
+                        .and_then(|ws| ws.last_overview.as_ref())
+                        .and_then(|o| o.sessions.get("s"))
+                        .map(|s| s.title.as_str())
+                        == Some("htop")
+                })
+                .unwrap()
+                && visual
+                    .debug_bounds("PANE_TITLE:⠋ Fix OSC 133 | runner")
+                    .is_some()
+        },
+    );
+    let attaches_before = fake.attaches.lock().unwrap().len();
+    fake.frame_senders.lock().unwrap()[0]
+        .send(Ok(TerminalFrame::Resync))
+        .unwrap();
+    wait_until(
+        &mut visual,
+        "resync clears live_title and falls back to fresh cached overview title",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(20));
+            visual.run_until_parked();
+            fake.attaches.lock().unwrap().len() > attaches_before
+                && visual.debug_bounds("PANE_TITLE:htop").is_some()
+                && visual.debug_bounds("SIDEBAR_ITEM_TITLE:htop").is_some()
+        },
+    );
+    let active_sender = fake.frame_senders.lock().unwrap().len() - 1;
+    let _ = fake.frame_entries.lock().unwrap()[active_sender].recv();
+
+    // 3. Empty OSC 2 reverts remote shell pane header back to its default_title (`zsh`).
+    fake.frame_senders.lock().unwrap()[active_sender]
+        .send(Ok(TerminalFrame::Output {
+            seq: fake.next_seq(),
+            bytes: b"\x1b]2;\x1b\\".to_vec().into(),
+        }))
+        .unwrap();
+    wait_until(&mut visual, "empty OSC 2 reverts remote title", |visual| {
+        visual.executor().advance_clock(Duration::from_millis(4));
+        visual.run_until_parked();
+        visual.debug_bounds("PANE_TITLE:zsh").is_some()
+    });
+
+    // 4. Pinned manual rename stays pinned over live remote OSC 2 titles.
+    let mut pinned = data.clone();
+    let shell = pinned.sessions.get_mut("s").unwrap();
+    shell.title = "Build logs".into();
+    shell.title_pinned = Some(true);
+    fake.set_overview(pinned);
+    fake.frame_senders.lock().unwrap()[active_sender]
+        .send(Ok(TerminalFrame::Output {
+            seq: fake.next_seq(),
+            bytes: b"\x1b]2;newsboat\x1b\\".to_vec().into(),
+        }))
+        .unwrap();
+    wait_until(&mut visual, "pinned remote title wins", |visual| {
+        visual.executor().advance_clock(Duration::from_millis(4));
+        visual.run_until_parked();
+        window
+            .read_with(visual, |root, cx| {
+                root.attached_title("s", cx).as_deref() == Some("newsboat")
+            })
+            .unwrap()
+            && visual.debug_bounds("PANE_TITLE:Build logs").is_some()
+    });
+
+    // 5. Older hosts that omit both `title_pinned` and `default_title` preserve their overview
+    //    label instead of letting raw OSC 2 overwrite a manual rename.
+    let mut legacy = data;
+    let shell = legacy.sessions.get_mut("s").unwrap();
+    shell.title = "Legacy manual name".into();
+    shell.title_pinned = None;
+    shell.default_title = None;
+    fake.set_overview(legacy);
+    fake.frame_senders.lock().unwrap()[active_sender]
+        .send(Ok(TerminalFrame::Output {
+            seq: fake.next_seq(),
+            bytes: b"\x1b]2;htop\x1b\\".to_vec().into(),
+        }))
+        .unwrap();
+    wait_until(
+        &mut visual,
+        "legacy host overview label preserved",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(4));
+            visual.run_until_parked();
+            window
+                .read_with(visual, |root, cx| {
+                    root.attached_title("s", cx).as_deref() == Some("htop")
+                })
+                .unwrap()
+                && visual
+                    .debug_bounds("PANE_TITLE:Legacy manual name")
+                    .is_some()
+        },
+    );
+}
+
+#[test]
+fn remote_raw_osc2_titles_isolate_sibling_panes_skip_agent_spinners_and_coalesce() {
+    use crate::render_counts::RenderCounts;
+    use std::time::Duration;
+
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, fake, _) = fixture(&mut cx, temp.path());
+
+    let mut data = overview();
+    let mut agent = data.sessions["s"].clone();
+    agent.kind = runner_core::companion::SessionKind::Chat;
+    agent.runtime = Some("codex".into());
+    agent.title = "Codex".into();
+    agent.status.status = runner_core::companion::Status::Idle;
+    agent.status.reason = None;
+    agent.status.unread = false;
+    data.sessions.insert("s-agent".into(), agent);
+
+    let shell = data.sessions.get_mut("s").unwrap();
+    shell.kind = runner_core::companion::SessionKind::Shell;
+    shell.runtime = None;
+    shell.title = "zsh".into();
+    shell.default_title = Some("zsh".into());
+    shell.title_pinned = None;
+    shell.status.status = runner_core::companion::Status::Idle;
+    shell.status.reason = None;
+    shell.status.unread = false;
+
+    data.tabs[0].panes = serde_json::from_value(serde_json::json!({
+        "split": "row",
+        "sizes": [0.5, 0.5],
+        "a": { "session": "s" },
+        "b": { "session": "s-agent" }
+    }))
+    .unwrap();
+    fake.set_overview(data.clone());
+
+    let window = add_window(&mut cx, &store, temp.path(), "remote-osc2-redraw-isolation");
+    window.update(&mut cx, choose_host).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    wait_until(&mut visual, "both remote split panes attached", |visual| {
+        visual.executor().advance_clock(Duration::from_millis(4));
+        visual.run_until_parked();
+        window
+            .read_with(visual, |root, _| {
+                root.remote_client.workspace().is_some_and(|ws| {
+                    ws.terminals
+                        .get("s")
+                        .is_some_and(|pane| pane.attachment.terminal.viewer_count() > 0)
+                        && ws
+                            .terminals
+                            .get("s-agent")
+                            .is_some_and(|pane| pane.attachment.terminal.viewer_count() > 0)
+                })
+            })
+            .unwrap()
+    });
+    for entry in fake.frame_entries.lock().unwrap().iter() {
+        let _ = entry.recv();
+    }
+
+    let (shell_pane, agent_pane, shell_mirror, agent_mirror, shell_addr, agent_addr) = window
+        .read_with(&visual, |root, _| {
+            let layout = root.remote_client.layout().unwrap();
+            let leaves = layout.root.leaves();
+            let shell_leaf = leaves
+                .iter()
+                .find(|leaf| leaf.session_id.as_deref() == Some("s"))
+                .unwrap()
+                .id
+                .clone();
+            let agent_leaf = leaves
+                .iter()
+                .find(|leaf| leaf.session_id.as_deref() == Some("s-agent"))
+                .unwrap()
+                .id
+                .clone();
+            let ws = root.remote_client.workspace().unwrap();
+            let s_mirror = ws.terminals["s"].attachment.terminal.clone();
+            let a_mirror = ws.terminals["s-agent"].attachment.terminal.clone();
+            let s_addr = s_mirror.session_id().to_owned();
+            let a_addr = a_mirror.session_id().to_owned();
+            (shell_leaf, agent_leaf, s_mirror, a_mirror, s_addr, a_addr)
+        })
+        .unwrap();
+    let shell_pane_key = format!("pane:{shell_pane}");
+    let agent_pane_key = format!("pane:{agent_pane}");
+    let agent_terminal_key = format!("terminal:{agent_addr}");
+    let shell_terminal_key = format!("terminal:{shell_addr}");
+
+    let counts = RenderCounts::default();
+    visual.update(|_, cx| cx.set_global(counts.clone()));
+    let root_notifies = Arc::new(AtomicUsize::new(0));
+    let shell_region_notifies = Arc::new(AtomicUsize::new(0));
+    let agent_region_notifies = Arc::new(AtomicUsize::new(0));
+    let root_entity = window.entity(&visual).unwrap();
+    let (shell_region, agent_region) = window
+        .read_with(&visual, |root, _| {
+            let tab_id = &root.remote_client.layout().unwrap().id;
+            (
+                root.render_regions[&format!("pane:{tab_id}:{shell_pane}")].clone(),
+                root.render_regions[&format!("pane:{tab_id}:{agent_pane}")].clone(),
+            )
+        })
+        .unwrap();
+    let _obs = visual.update(|_, cx| {
+        let r_notifies = root_notifies.clone();
+        let s_notifies = shell_region_notifies.clone();
+        let a_notifies = agent_region_notifies.clone();
+        (
+            cx.observe(&root_entity, move |_, _| {
+                r_notifies.fetch_add(1, Ordering::SeqCst);
+            }),
+            cx.observe(&shell_region, move |_, _| {
+                s_notifies.fetch_add(1, Ordering::SeqCst);
+            }),
+            cx.observe(&agent_region, move |_, _| {
+                a_notifies.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+    });
+
+    // Open the right side panel and settle layout/bounds before attaching render counters so
+    // `side-panel == 0` assertions are backed by a seeded counter.
+    window
+        .update(&mut visual, |root, _, cx| {
+            root.set_chat_panel_open(true, cx);
+            root.side_panel.visibility =
+                crate::surfaces::root::SidebarVisibilityTransition::new(true);
+            cx.notify();
+        })
+        .unwrap();
+    wait_until(
+        &mut visual,
+        "remote side panel opened and settled",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(30));
+            visual.run_until_parked();
+            window
+                .read_with(visual, |root, _| {
+                    root.side_panel.visibility.started_at.is_none()
+                })
+                .unwrap()
+                && visual.debug_bounds("CHAT_SIDE_PANEL").is_some()
+        },
+    );
+    for _ in 0..4 {
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(30));
+        visual.run_until_parked();
+    }
+
+    // Seed counters and settle initial cooldowns.
+    counts.0.borrow_mut().clear();
+    window.update(&mut visual, |_, _, cx| cx.notify()).unwrap();
+    for _ in 0..6 {
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(30));
+        visual.run_until_parked();
+    }
+    {
+        let seeded = counts.0.borrow();
+        assert!(seeded.get(&shell_pane_key).copied().unwrap_or(0) > 0);
+        assert!(seeded.get(&agent_pane_key).copied().unwrap_or(0) > 0);
+        assert!(seeded.get(&shell_terminal_key).copied().unwrap_or(0) > 0);
+        assert!(seeded.get(&agent_terminal_key).copied().unwrap_or(0) > 0);
+        assert!(seeded.get("sidebar").copied().unwrap_or(0) > 0);
+        assert!(
+            seeded.get("side-panel").copied().unwrap_or(0) > 0,
+            "side-panel counter must be seeded: {seeded:?}"
+        );
+    }
+
+    // 1. Raw OSC 2 spinner ticks on a remote AGENT pane must never notify NativeRoot, sidebar,
+    //    or either pane's CachedRegion (only the agent's own TerminalViewport repaints on output).
+    counts.0.borrow_mut().clear();
+    root_notifies.store(0, Ordering::SeqCst);
+    shell_region_notifies.store(0, Ordering::SeqCst);
+    agent_region_notifies.store(0, Ordering::SeqCst);
+    let spinners = ["⠋", "⠙", "⠹", "⠸", "⠼"];
+    for spinner in spinners {
+        agent_mirror.test_feed(
+            fake.next_seq(),
+            format!("\x1b]2;{spinner} Agent step\x1b\\").as_bytes(),
+        );
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(20));
+        visual.run_until_parked();
+    }
+    visual.executor().advance_clock(Duration::from_millis(160));
+    visual.run_until_parked();
+    assert_eq!(
+        root_notifies.load(Ordering::SeqCst),
+        0,
+        "remote agent OSC 2 spinner ticks must not notify NativeRoot"
+    );
+    assert_eq!(
+        shell_region_notifies.load(Ordering::SeqCst),
+        0,
+        "remote agent OSC 2 spinner ticks must not notify shell pane CachedRegion"
+    );
+    assert_eq!(
+        agent_region_notifies.load(Ordering::SeqCst),
+        0,
+        "remote agent OSC 2 spinner ticks must not notify agent pane CachedRegion"
+    );
+    {
+        let rendered = counts.0.borrow();
+        assert_eq!(rendered.get(&shell_pane_key).copied().unwrap_or(0), 0);
+        assert_eq!(rendered.get(&shell_terminal_key).copied().unwrap_or(0), 0);
+        assert_eq!(rendered.get("sidebar").copied().unwrap_or(0), 0);
+        assert_eq!(rendered.get("side-panel").copied().unwrap_or(0), 0);
+    }
+
+    // 2. Rapid 100 Hz (10 ms step) raw OSC 2 burst on an unpinned remote SHELL pane — plus a
+    //    duplicate title-only host overview push — coalesces updates (~120 ms) and isolates
+    //    sibling panes, side-panel, and NativeRoot (local ~10 Hz is covered in `redraw_tests.rs`).
+    counts.0.borrow_mut().clear();
+    root_notifies.store(0, Ordering::SeqCst);
+    shell_region_notifies.store(0, Ordering::SeqCst);
+    agent_region_notifies.store(0, Ordering::SeqCst);
+    let injected_title = format!("{} Tick 5", spinners[5 % spinners.len()]);
+    for tick in 0..10 {
+        let frame = spinners[tick % spinners.len()];
+        shell_mirror.test_feed(
+            fake.next_seq(),
+            format!("\x1b]2;{frame} Tick {tick}\x1b\\").as_bytes(),
+        );
+        if tick == 5 {
+            let mut dup = data.clone();
+            dup.sessions.get_mut("s").unwrap().title = injected_title.clone();
+            fake.set_overview(dup);
+        }
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(10));
+        visual.run_until_parked();
+    }
+    wait_until(
+        &mut visual,
+        "final remote shell tick and injected overview applied",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(20));
+            visual.run_until_parked();
+            let overview_applied = window
+                .read_with(visual, |root, _| {
+                    root.remote_client
+                        .workspace()
+                        .and_then(|ws| ws.last_overview.as_ref())
+                        .and_then(|o| o.sessions.get("s"))
+                        .map(|s| s.title.as_str())
+                        == Some(injected_title.as_str())
+                })
+                .unwrap();
+            overview_applied && visual.debug_bounds("PANE_TITLE:⠼ Tick 9").is_some()
+        },
+    );
+    assert_eq!(
+        root_notifies.load(Ordering::SeqCst),
+        0,
+        "remote shell title burst + duplicate overview must not notify NativeRoot"
+    );
+    assert_eq!(
+        agent_region_notifies.load(Ordering::SeqCst),
+        0,
+        "sibling agent CachedRegion must never be notified on shell title burst"
+    );
+    let shell_region_hits = shell_region_notifies.load(Ordering::SeqCst);
+    assert!(
+        (1..=3).contains(&shell_region_hits),
+        "10-tick burst must coalesce shell pane CachedRegion notifications (~120 ms): hits={shell_region_hits}"
+    );
+    {
+        let rendered = counts.0.borrow();
+        assert_eq!(
+            rendered.get(&agent_pane_key).copied().unwrap_or(0),
+            0,
+            "sibling agent pane must not re-render on shell title burst: {rendered:?}"
+        );
+        assert_eq!(
+            rendered.get(&agent_terminal_key).copied().unwrap_or(0),
+            0,
+            "sibling agent terminal must not re-render on shell title burst: {rendered:?}"
+        );
+        assert_eq!(
+            rendered.get("side-panel").copied().unwrap_or(0),
+            0,
+            "side-panel must not re-render on shell title burst: {rendered:?}"
+        );
+        let sidebar_renders = rendered.get("sidebar").copied().unwrap_or(0);
+        assert!(
+            (1..=3).contains(&sidebar_renders),
+            "10-tick burst should coalesce sidebar updates: {rendered:?}"
+        );
+    }
+
+    // 3. Pinning the shell makes subsequent raw OSC 2 ticks silent across root, CachedRegions,
+    //    sibling panes, and sidebar.
+    let mut pinned = data;
+    let shell = pinned.sessions.get_mut("s").unwrap();
+    shell.title = "Build logs".into();
+    shell.title_pinned = Some(true);
+    fake.set_overview(pinned);
+    wait_until(&mut visual, "pinned shell label applied", |visual| {
+        visual.executor().advance_clock(Duration::from_millis(30));
+        visual.run_until_parked();
+        visual.debug_bounds("PANE_TITLE:Build logs").is_some()
+    });
+    for _ in 0..5 {
+        visual.executor().advance_clock(Duration::from_millis(40));
+        visual.run_until_parked();
+    }
+    counts.0.borrow_mut().clear();
+    root_notifies.store(0, Ordering::SeqCst);
+    shell_region_notifies.store(0, Ordering::SeqCst);
+    agent_region_notifies.store(0, Ordering::SeqCst);
+    for tick in 0..5 {
+        shell_mirror.test_feed(
+            fake.next_seq(),
+            format!("\x1b]2;ignored-{tick}\x1b\\").as_bytes(),
+        );
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(30));
+        visual.run_until_parked();
+    }
+    visual.executor().advance_clock(Duration::from_millis(160));
+    visual.run_until_parked();
+    assert_eq!(root_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(shell_region_notifies.load(Ordering::SeqCst), 0);
+    assert_eq!(agent_region_notifies.load(Ordering::SeqCst), 0);
+    {
+        let rendered = counts.0.borrow();
+        assert_eq!(rendered.get(&agent_pane_key).copied().unwrap_or(0), 0);
+        assert_eq!(rendered.get(&agent_terminal_key).copied().unwrap_or(0), 0);
+        assert_eq!(rendered.get("sidebar").copied().unwrap_or(0), 0);
+    }
+    assert!(visual.debug_bounds("PANE_TITLE:Build logs").is_some());
+}
+
+#[test]
+fn topology_merges_both_directions_and_does_not_borrow_latency_from_another_route() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (_, _, clients) = fixture(&mut cx, temp.path());
+    let mut computers = computers();
+    let mut trust = RemoteTrust::default();
+    let mut inbound = device("Studio", "inbound");
+    inbound.connected_route = Some(RouteKind::Tailscale);
+    trust.devices.push(inbound);
+    computers[1].active_route = Some(RouteKind::Relay);
+    computers[1].active_rtt_ms = Some(350);
+    let read_link = |computers: &[Computer], cx: &TestAppContext| {
+        clients.read_with(cx, |clients, _| {
+            let peers = settings_peers(
+                computers,
+                &trust,
+                &RemoteStatus::default(),
+                clients,
+                &gpui::ScrollHandle::new(),
+            );
+            assert_eq!(peers.len(), 1);
+            assert_eq!(peers[0].link.access, Access::Both);
+            peers[0].link
+        })
+    };
+    let direct = read_link(&computers, &cx);
+    assert_eq!(direct.route, RouteKind::Tailscale);
+    assert_eq!(direct.outgoing, Some(RouteKind::Relay));
+    assert_eq!(direct.graph_rtt(), None);
+    assert_eq!(direct.outgoing_rtt, Some(350));
+    computers[1].active_route = Some(RouteKind::Lan);
+    let slow = read_link(&computers, &cx);
+    assert_eq!(slow.route, RouteKind::Lan);
+    assert_eq!(slow.state, LinkState::Degraded);
+    assert_eq!(slow.graph_rtt(), Some(350));
+    for (conn, state) in [
+        (Connection::Reconnecting, LinkState::Reconnecting),
+        (Connection::Revoked, LinkState::Revoked),
+    ] {
+        clients.update(&mut cx, |clients, _| {
+            clients.connections.insert("host".into(), conn);
+        });
+        let failed = read_link(&computers, &cx);
+        assert_eq!(failed.state, state);
+        assert_eq!(failed.graph_rtt(), None);
+    }
+}
+
+#[test]
+fn settings_graph_hover_routes_pair_actions_and_narrow_layout_follow_the_same_peer() {
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    for variant in [
+        theme::ThemeVariant::Carbon,
+        theme::ThemeVariant::RunnerLight,
+    ] {
+        theme::set_active_variant(variant);
+        let temp = tempfile::tempdir().unwrap();
+        let mut cx = TestAppContext::single();
+        let (store, _, clients) = fixture(&mut cx, temp.path());
+        let window = add_window(&mut cx, &store, temp.path(), "topology");
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |root, _, cx| {
+                root.route = AppRoute::Settings;
+                root.settings_page.pane = crate::surfaces::settings::page::SettingsPane::Remote;
+                cx.notify();
+            })
+            .unwrap();
+        clients.update(&mut cx, |clients, cx| {
+            clients.computers[1].active_route = Some(RouteKind::Tailscale);
+            clients.computers[1].active_rtt_ms = Some(17);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), &cx);
+        let node = visual.debug_bounds("REMOTE_TOPOLOGY_PEER").unwrap();
+        let row = visual.debug_bounds("REMOTE_COMPUTER_ROW").unwrap();
+        assert!(visual.debug_bounds("REMOTE_DEVICES_EMPTY").is_none());
+        assert!(visual.debug_bounds("REMOTE_TOPOLOGY_ADD_SLOT").is_none());
+        let trigger = visual.debug_bounds("REMOTE_COMPUTER_MENU_TRIGGER").unwrap();
+        window
+            .read_with(&cx, |root, cx| {
+                let menus = root.remote_client.ui.menus.borrow();
+                assert_eq!(menus.len(), 1);
+                assert_eq!(
+                    menus.values().next().unwrap().read(cx).trigger_icon_name(),
+                    "pencil.svg"
+                );
+            })
+            .unwrap();
+        assert_eq!(trigger.size, size(px(26.), px(26.)));
+        assert!(row.contains(&trigger.center()));
+        assert!(node.bottom() < row.top());
+        assert!(visual.debug_bounds("REMOTE_TOPOLOGY_RTT").is_some());
+        assert!(visual.debug_bounds("REMOTE_TOPOLOGY_RELAY").is_none());
+        for target in [node, row] {
+            visual.simulate_mouse_move(target.center(), None, Default::default());
+            visual.run_until_parked();
+            window
+                .read_with(&cx, |root, _| {
+                    assert_eq!(root.remote_client.ui.hovered_peer.as_deref(), Some("host"))
+                })
+                .unwrap();
+            visual.simulate_mouse_move(point(px(0.), px(0.)), None, Default::default());
+            visual.run_until_parked();
+            window
+                .read_with(&cx, |root, _| {
+                    assert!(root.remote_client.ui.hovered_peer.is_none())
+                })
+                .unwrap();
+        }
+        visual.simulate_click(node.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("REMOTE_ROUTES_POPOVER").is_some());
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("REMOTE_ROUTES_POPOVER").is_none());
+        clients.update(&mut cx, |clients, cx| {
+            let host = &mut clients.computers[1];
+            host.active_route = None;
+            host.active_rtt_ms = None;
+            host.paired = false;
+            cx.notify();
+        });
+        cx.simulate_window_resize(window.into(), size(px(980.), px(900.)));
+        cx.run_until_parked();
+        let relay = visual.debug_bounds("REMOTE_TOPOLOGY_RELAY").unwrap();
+        assert!(relay.size.width < px(40.));
+        let node = visual.debug_bounds("REMOTE_TOPOLOGY_PEER").unwrap();
+        let host = visual.debug_bounds("REMOTE_TOPOLOGY_HOST").unwrap();
+        assert!(host.right() < relay.left() && relay.right() < node.left());
+        let details = visual.debug_bounds("REMOTE_TOPOLOGY_DETAILS").unwrap();
+        clients.update(&mut cx, |clients, cx| {
+            clients.computers[1].name = "Long relay computer name ".repeat(6);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            visual.debug_bounds("REMOTE_TOPOLOGY_DETAILS"),
+            Some(details)
+        );
+        visual.simulate_click(node.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("COMPUTER_PAIR_PIN_INPUT").is_some());
+        visual.simulate_keystrokes("escape");
+        cx.simulate_window_resize(window.into(), size(px(780.), px(900.)));
+        cx.run_until_parked();
+        assert!(visual.debug_bounds("REMOTE_TOPOLOGY_SUMMARY").is_some());
+        assert!(visual.debug_bounds("REMOTE_TOPOLOGY_PEER").is_none());
+        assert!(visual.debug_bounds("REMOTE_PRIORITY_BAR").is_some());
+    }
+}
+
+#[test]
+fn topology_incoming_only_routes_are_read_only_and_overflow_scrolls_to_devices() {
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, _, clients) = fixture(&mut cx, temp.path());
+    let window = add_window(&mut cx, &store, temp.path(), "incoming-graph");
+    cx.simulate_window_resize(window.into(), size(px(1120.), px(720.)));
+    cx.run_until_parked();
+    clients.update(&mut cx, |clients, cx| {
+        clients.computers.retain(|c| c.is_self);
+        cx.notify();
+    });
+    let mut phone = device("Phone", "incoming-phone");
+    phone.kind = DeviceKind::Phone;
+    phone.connected_route = Some(RouteKind::Lan);
+    store.update(&mut cx, |store, cx| {
+        store.remote_trust = Some(RemoteTrust {
+            devices: vec![phone.clone()],
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    window
+        .update(&mut cx, |root, _, cx| {
+            root.route = AppRoute::Settings;
+            root.settings_page.pane = crate::surfaces::settings::page::SettingsPane::Remote;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    let incoming = visual.debug_bounds("REMOTE_TOPOLOGY_PEER").unwrap();
+    visual.simulate_click(incoming.center(), Default::default());
+    visual.run_until_parked();
+    let popup = visual.debug_bounds("REMOTE_ROUTES_POPOVER").unwrap();
+    assert!(popup.left() >= incoming.left());
+    assert!(visual.debug_bounds("REMOTE_ROUTE_EDIT_LAN").is_none());
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    phone.connected = false;
+    phone.connected_route = None;
+    store.update(&mut cx, |store, cx| {
+        store.remote_trust = Some(RemoteTrust {
+            devices: (0..12)
+                .map(|i| PairedDevice {
+                    fingerprint: format!("key-{i}"),
+                    ..phone.clone()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(visual.debug_bounds("REMOTE_TOPOLOGY_PEER").is_none());
+    assert!(visual.debug_bounds("REMOTE_TOPOLOGY_OFFLINE").is_some());
+    assert!(visual.debug_bounds("REMOTE_DEVICES_EMPTY").is_none());
+    let more = visual.debug_bounds("REMOTE_TOPOLOGY_MORE").unwrap();
+    visual.simulate_click(more.center(), Default::default());
+    visual.update(|window, cx| window.simulate_next_frame(cx));
+    visual.run_until_parked();
+    window
+        .read_with(&cx, |root, _| {
+            assert!(root.settings_page.content_scroll.offset().y < px(-100.))
+        })
+        .unwrap();
 }

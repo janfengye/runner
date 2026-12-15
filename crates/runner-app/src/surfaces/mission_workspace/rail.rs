@@ -576,6 +576,8 @@ impl MissionWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        #[cfg(test)]
+        crate::render_counts::count_render("mission-rail", cx);
         let width = if rail_layout.is_sheet() {
             rail_layout.width
         } else {
@@ -787,7 +789,9 @@ impl MissionWorkspace {
             .overflow_hidden()
             .rounded(rems(runner_app::ui::work_card::ISLAND_CORNER_RADIUS / 16.))
             .border(hairline)
-            .border_color(runner_app::ui::work_card::island_border_color(false))
+            .border_color(runner_app::ui::work_card::island_border_color(
+                false, window,
+            ))
             .bg(theme::bg())
             .child(rail)
             .into_any_element()

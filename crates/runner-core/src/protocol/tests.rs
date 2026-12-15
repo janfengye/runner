@@ -960,6 +960,12 @@ impl Sample for crate::remote::PairingWindowOpen {
     }
 }
 
+impl Sample for crate::remote::DirectEndpointTestResult {
+    fn sample() -> Self {
+        Self::Reachable { rtt_ms: 3 }
+    }
+}
+
 macro_rules! round_trip_api {
     ($( $name:ident($( $arg:ident: $client_ty:ty => $wire_ty:ty = $convert:block ),*) -> $out:ty [$fast:literal] => $handler:expr_2021; )*) => {
         #[test]
@@ -996,7 +1002,17 @@ impl<A: Sample, B: Sample, C: Sample> Sample for (A, B, C) {
 }
 record!(ClientEvent { name, payload });
 
+record!(DeliveryHold { count, reason });
+impl Sample for DeliveryReason {
+    fn sample() -> Self {
+        Self::InferredDraft {
+            action: String::sample(),
+        }
+    }
+}
+
 record!(TerminalMetadata {
+    delivery,
     title,
     live_cwd,
     link_cwd,

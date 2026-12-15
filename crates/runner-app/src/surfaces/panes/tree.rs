@@ -600,7 +600,9 @@ impl NativeRoot {
             .overflow_hidden()
             .rounded(rems(runner_app::ui::work_card::ISLAND_CORNER_RADIUS / 16.))
             .border(runner_app::ui::work_card::island_hairline(window))
-            .border_color(runner_app::ui::work_card::island_border_color(false))
+            .border_color(runner_app::ui::work_card::island_border_color(
+                false, window,
+            ))
             .bg(ghost.shell_bg)
             .child(interior)
             .into_any_element()
@@ -627,15 +629,7 @@ impl NativeRoot {
             .is_some_and(|entry| entry.status == SessionStatus::Running);
         let label = entry
             .as_ref()
-            .map(|entry| {
-                entry.label(
-                    self.remote_client
-                        .is_local()
-                        .then(|| self.attached_title(&entry.session_id, cx))
-                        .flatten()
-                        .as_deref(),
-                )
-            })
+            .map(|entry| entry.label(self.attached_title(&entry.session_id, cx).as_deref()))
             .unwrap_or_else(|| crate::i18n::text("launcher.new").into());
         let palette = self.terminal_style(cx).palette;
         let shell_bg =
