@@ -133,6 +133,7 @@ impl NativeRoot {
                 cx.listener(|this, _, _, cx| {
                     let cleared = this.settings_page.sidebar.clear_drag()
                         | this.settings_page.remote.clear_route_drag()
+                        | this.settings_page.terminal_fallback_fonts.clear_drag()
                         | this.remote_client.clear_computer_route_drag();
                     if cleared {
                         cx.notify();
@@ -144,6 +145,7 @@ impl NativeRoot {
                 cx.listener(|this, _, _, cx| {
                     let cleared = this.settings_page.sidebar.clear_drag()
                         | this.settings_page.remote.clear_route_drag()
+                        | this.settings_page.terminal_fallback_fonts.clear_drag()
                         | this.remote_client.clear_computer_route_drag();
                     if cleared {
                         cx.notify();
@@ -220,7 +222,8 @@ impl NativeRoot {
                                     .scrollbar_width(px(0.))
                                     .track_scroll(&self.settings_page.nav_scroll)
                                     .px_3()
-                                    .py_2()
+                                    .pt_2()
+                                    .pb(rems(14. / 16.))
                                     .flex()
                                     .flex_col()
                                     .gap_4()
@@ -459,7 +462,6 @@ impl NativeRoot {
         match self.settings_page.pane {
             SettingsPane::General => Some(self.render_general_settings(cx)),
             SettingsPane::Usage => Some(self.render_usage_settings(cx)),
-            SettingsPane::Missions => Some(self.render_missions_settings(cx)),
             SettingsPane::Appearance => Some(self.render_appearance_settings(cx)),
             SettingsPane::Sidebar => None,
             SettingsPane::Account => Some(self.render_account_settings(cx)),
