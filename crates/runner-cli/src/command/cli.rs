@@ -419,11 +419,11 @@ pub(super) enum MissionCommand {
         /// Mission title.
         #[arg(long)]
         title: String,
-        /// Project ID or exact name whose directory the mission uses.
-        #[arg(long, conflicts_with = "cwd")]
+        /// Project ID or exact name to file the mission under.
+        #[arg(long)]
         project: Option<String>,
-        /// Mission directory; defaults to the current directory.
-        #[arg(long, conflicts_with = "project")]
+        /// Mission directory; defaults to --project's directory or the current directory.
+        #[arg(long)]
         cwd: Option<PathBuf>,
         /// Create or reuse a linked git worktree for the mission.
         #[arg(long)]
@@ -556,11 +556,11 @@ pub(super) enum ChatCommand {
         /// Codex Speed override: inherit, standard, or fast.
         #[arg(long)]
         speed: Option<SpeedArg>,
-        /// Project ID or exact name whose directory the chat uses.
-        #[arg(long, conflicts_with = "cwd")]
+        /// Project ID or exact name to file the chat under.
+        #[arg(long)]
         project: Option<String>,
-        /// Chat directory; defaults to the current directory.
-        #[arg(long, conflicts_with = "project")]
+        /// Chat directory; defaults to --project's directory or the current directory.
+        #[arg(long)]
         cwd: Option<PathBuf>,
         /// Create or reuse a linked git worktree for the chat.
         #[arg(long)]
@@ -571,12 +571,71 @@ pub(super) enum ChatCommand {
     },
 }
 
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CaptureFormatArg {
+    Plain,
+    Vt,
+    Html,
+}
+
+impl From<CaptureFormatArg> for runner_core::protocol::SessionCaptureFormat {
+    fn from(value: CaptureFormatArg) -> Self {
+        match value {
+            CaptureFormatArg::Plain => Self::Plain,
+            CaptureFormatArg::Vt => Self::Vt,
+            CaptureFormatArg::Html => Self::Html,
+        }
+    }
+}
+
 #[derive(Subcommand, Debug)]
 pub(super) enum SessionCommand {
-    /// List recent direct-chat sessions.
-    List,
+    /// List recent direct-chat sessions, or filter visible sessions across projects, missions and tabs.
+    List {
+        /// Show only sessions with a live process.
+        #[arg(long)]
+        live: bool,
+        /// Filter by project ID or exact project name.
+        #[arg(long, value_name = "ID_OR_NAME")]
+        project: Option<String>,
+        /// Filter by mission ID or unique nonempty prefix.
+        #[arg(long, value_name = "ID_OR_PREFIX")]
+        mission: Option<String>,
+        /// Filter by saved tab ID, or `here` for the calling chat's tab.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
+        /// Case-insensitive literal match on session title, member handle or runtime.
+        #[arg(long, value_name = "TEXT")]
+        search: Option<String>,
+    },
+    /// Capture the active screen and optional history of a live local session.
+    #[command(
+        after_help = "Note: `-q` is rejected for capture. Redirect `--format vt` output to a file or prepared consumer."
+    )]
+    Capture {
+        /// Live session ID or unique ID prefix.
+        session: String,
+        /// Retained scrollback rows immediately preceding the grid to include.
+        #[arg(long, default_value_t = 0, value_name = "ROWS")]
+        history: usize,
+        /// Keep only the last N physical rows of the selected range (must be greater than zero).
+        #[arg(long, value_name = "ROWS")]
+        lines: Option<usize>,
+        /// Output format (redirect `vt` to a file or prepared consumer).
+        #[arg(long, value_enum, default_value_t = CaptureFormatArg::Plain)]
+        format: CaptureFormatArg,
+        /// Strip trailing spaces on populated rows.
+        #[arg(long)]
+        trim: bool,
+        /// Join soft-wrapped lines inside the captured range.
+        #[arg(long)]
+        unwrap: bool,
+    },
     /// Show one session with its live agent status.
-    Show { session: String },
+    Show {
+        /// Session ID or unique prefix; defaults to this session.
+        session: Option<String>,
+    },
     /// Stop a session and leave it resumable.
     Stop { session: String },
     /// Stop and archive a direct chat.
@@ -590,6 +649,31 @@ pub(super) enum SessionCommand {
     Resume { session: String },
     /// Restart a mission session with a fresh conversation.
     Restart { session: String },
+}
+
+impl SessionCommand {
+    pub(super) fn list_filter(&self) -> Option<runner_core::protocol::SessionListFilter> {
+        let Self::List {
+            live,
+            project,
+            mission,
+            tab,
+            search,
+        } = self
+        else {
+            return None;
+        };
+        if !*live && project.is_none() && mission.is_none() && tab.is_none() && search.is_none() {
+            return None;
+        }
+        Some(runner_core::protocol::SessionListFilter {
+            live: *live,
+            project: project.clone(),
+            mission: mission.clone(),
+            tab: tab.clone(),
+            search: search.clone(),
+        })
+    }
 }
 
 #[derive(Debug)]

@@ -560,6 +560,8 @@ cli_cases! {
     chat_start => vec!["chat", "start", "coder", "--cwd", "not-a-directory"],
     chat_start_runtime => vec!["chat", "start", "--runtime", "codex", "--cwd", "not-a-directory"],
     session_list => vec!["session", "list"],
+    session_list_filtered => vec!["session", "list", "--project", "Runner"],
+    session_capture => vec!["session", "capture", SESSION],
     session_show => vec!["session", "show", SESSION],
     session_stop => vec!["session", "stop", SESSION],
     session_archive => vec!["session", "archive", SESSION],
@@ -879,6 +881,7 @@ offline_goldens! {
     mission_answer => vec!["mission", "answer", "--help"],
     chat_start => vec!["chat", "start", "--help"],
     session_list => vec!["session", "list", "--help"],
+    session_capture => vec!["session", "capture", "--help"],
     session_show => vec!["session", "show", "--help"],
     session_stop => vec!["session", "stop", "--help"],
     session_archive => vec!["session", "archive", "--help"],
@@ -2214,4 +2217,58 @@ fn mission_attachments_match_direct_and_daemon_posts() {
             .count(),
         2
     );
+}
+
+#[test]
+fn session_show_without_argument_uses_session_env_and_refuses_off_bus() {
+    let mut fixture = Fixture::new();
+
+    // Off-bus without RUNNER_SESSION_ID: exit 2 before contacting the daemon.
+    let offline = fixture
+        .command(false)
+        .args(["session", "show"])
+        .output()
+        .unwrap();
+    assert_eq!(offline.status.code(), Some(2));
+    assert!(
+        String::from_utf8(offline.stderr)
+            .unwrap()
+            .contains("session reference"),
+        "expected usage error"
+    );
+
+    // Inside a session: resolves RUNNER_SESSION_ID and reports the live project.
+    fixture.start();
+    let human = fixture
+        .command(false)
+        .env("RUNNER_SESSION_ID", SESSION)
+        .args(["session", "show"])
+        .output()
+        .unwrap();
+    assert!(
+        human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        stdout.lines().any(|line| line == "PROJECT       Runner"),
+        "missing PROJECT line in:\n{stdout}"
+    );
+
+    let json_out = fixture
+        .command(false)
+        .env("RUNNER_SESSION_ID", SESSION)
+        .args(["session", "show", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(parsed["session_id"], SESSION);
+    assert_eq!(parsed["project_id"], "project-fixture");
+    assert_eq!(parsed["project_name"], "Runner");
 }
