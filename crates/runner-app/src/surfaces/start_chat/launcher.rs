@@ -56,6 +56,15 @@ pub(crate) enum Step {
     Goal(Option<String>),
 }
 
+impl Step {
+    fn role_key(&self) -> Option<&str> {
+        match self {
+            Self::Roles(Some(RolePreselect::Id(key) | RolePreselect::Handle(key))) => Some(key),
+            _ => None,
+        }
+    }
+}
+
 struct Row {
     choice: Choice,
     name: String,
@@ -134,6 +143,16 @@ pub(super) fn launcher_focus_wash() -> gpui::Hsla {
     theme::with_alpha(theme::accent(), alpha)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StartedChatKey {
+    entry: EntryKey,
+    project_id: Option<String>,
+    cwd: Option<String>,
+    worktree: Option<WorktreeSpec>,
+    use_role_directory: bool,
+    placement_pane: Option<(String, String)>,
+}
+
 pub(crate) struct ChatLauncher {
     update_retry: Option<UpdateRetry>,
     root: WeakEntity<NativeRoot>,
@@ -175,12 +194,13 @@ pub(crate) struct ChatLauncher {
     catalog_gen: u64,
     pending: Option<Choice>,
     launched_session: Option<String>,
-    started: Option<(EntryKey, String)>,
+    started: Option<(StartedChatKey, String)>,
     error: Option<String>,
     folder_picker: Option<Entity<FolderPicker>>,
     checkout_focus: FocusHandle,
     change_focus: FocusHandle,
     checkout: Option<WorktreeCheckout>,
+    checkout_default_base: Option<String>,
     checkout_gen: u64,
     checkout_anchor: Rc<Cell<Bounds<Pixels>>>,
     checkout_picker: Option<worktree::LauncherCheckoutPicker>,
@@ -346,9 +366,7 @@ impl ChatLauncher {
         }
     }
 
-    /// Points a page at `project`, also when it is already showing. Locked, the
-    /// row sits under the project and the picker stays on it; otherwise the row
-    /// is in Recents and the picker is free. No project starts over from the
+    /// Only a project's + locks the picker. No project starts over from the
     /// default folder, as a new page does.
     fn retarget_page(&mut self, project: Option<&str>, locked: bool, cx: &mut Context<Self>) {
         self.initial_project = project.map(str::to_owned);
@@ -395,8 +413,7 @@ impl ChatLauncher {
             .unwrap_or_else(|| self.default_directory(cx))
     }
 
-    /// Frees a page from a project's +: the row goes to Recents, and the picker
-    /// stays on the project and folder it shows, now editable.
+    /// Keep the displayed project and folder editable when leaving a project's +.
     fn release_page_lock(&mut self, cx: &mut Context<Self>) {
         if self.pending.is_none() && self.page_project.take().is_some() {
             self.project.set_locked(false, cx);
@@ -438,8 +455,7 @@ impl ChatLauncher {
     }
 
     fn has_checkout_stop(&self) -> bool {
-        !self.client.is_remote()
-            && self.default_page
+        self.supports_checkout_picker()
             && matches!(self.checkout, Some(WorktreeCheckout::Git { .. }))
     }
 
@@ -489,9 +505,7 @@ impl ChatLauncher {
             stops.push(LauncherStop::Checkout);
         }
         stops.push(LauncherStop::Change);
-        if !self.client.is_remote()
-            && let Some(wt) = &self.new_worktree
-        {
+        if let Some(wt) = &self.new_worktree {
             stops.push(LauncherStop::Branch);
             if !wt.base_dimmed() {
                 stops.push(LauncherStop::Base);
@@ -576,7 +590,7 @@ impl ChatLauncher {
         if !self.default_page {
             return matches!(stop, LauncherStop::PrimaryField).then_some(0);
         }
-        let has_new_worktree = !self.client.is_remote() && self.new_worktree.is_some();
+        let has_new_worktree = self.new_worktree.is_some();
         match stop {
             LauncherStop::PrimaryField => Some(1),
             LauncherStop::Project | LauncherStop::Checkout | LauncherStop::Change => Some(2),
@@ -896,6 +910,7 @@ impl ChatLauncher {
             checkout_focus: cx.focus_handle().tab_stop(true),
             change_focus: cx.focus_handle().tab_stop(true),
             checkout: None,
+            checkout_default_base: None,
             checkout_gen: 0,
             checkout_anchor: Rc::new(Cell::new(Bounds::default())),
             checkout_picker: None,
@@ -1180,13 +1195,24 @@ impl ChatLauncher {
                     .push(cx.observe(&picker, |_, _, cx| cx.notify()));
                 self.subscriptions
                     .push(cx.subscribe(&picker, |this, _, _: &FolderChosen, cx| {
+                        this.new_worktree = None;
+                        this.checkout_picker = None;
+                        this.error = None;
                         this.changed_directory = true;
                         let path = this.cwd.read(cx).text().to_owned();
                         this.project.picked(&path, cx);
                         this.sync_sample_prompt_to_cwd(cx);
+                        this.refresh_checkout_state(cx);
                         cx.notify();
                     }));
                 self.folder_picker = Some(picker);
+            }
+        }
+        if self.default_page && self.new_worktree.is_none() {
+            if initial && self.initial_project.is_none() {
+                self.refresh_checkout_state(cx);
+            } else {
+                self.refresh_checkout_details(cx);
             }
         }
     }
@@ -3204,26 +3230,40 @@ impl ChatLauncher {
         scope: &ProjectScope,
         cwd: Option<String>,
         worktree: Option<WorktreeSpec>,
+        use_role_directory: bool,
         placement: Option<(PaneLayout, String)>,
         size: (u16, u16),
         initial_prompt: Option<String>,
-    ) -> ChatLaunch {
-        ChatLaunch {
-            input: launcher_input(
-                key,
-                scope.project_id().map(str::to_owned),
-                cwd,
-                worktree,
-                size,
-                initial_prompt,
-            ),
+    ) -> (ChatLaunch, StartedChatKey) {
+        let project_id = scope.project_id().map(str::to_owned);
+        let placement_pane = placement
+            .as_ref()
+            .map(|(layout, pane)| (layout.id.clone(), pane.clone()));
+        let started_key = StartedChatKey {
+            entry: key.clone(),
+            project_id: project_id.clone(),
+            cwd: cwd.clone(),
+            worktree: worktree.clone(),
+            use_role_directory,
+            placement_pane,
+        };
+        let remote = self.client.is_remote();
+        let launch = ChatLaunch {
+            input: launcher_input(key, project_id, cwd, worktree, size, initial_prompt),
             placement,
             started: self
                 .started
                 .as_ref()
-                .filter(|(entry, _)| entry == key)
+                .filter(|(saved_key, _)| {
+                    if remote {
+                        saved_key == &started_key
+                    } else {
+                        saved_key.entry == started_key.entry
+                    }
+                })
                 .map(|(_, session)| session.clone()),
-        }
+        };
+        (launch, started_key)
     }
 
     fn finish_shell_launch(
@@ -3249,7 +3289,7 @@ impl ChatLauncher {
 
     fn finish_remote_chat_launch(
         &mut self,
-        key: &EntryKey,
+        started_key: StartedChatKey,
         started: Option<String>,
         result: &runner_core::protocol::ClientResult<
             crate::surfaces::front_page::client::ChatLaunched,
@@ -3263,14 +3303,17 @@ impl ChatLauncher {
             self.pending = None;
         }
         self.launched_session = result.as_ref().ok().map(|output| output.session.clone());
-        self.started = started.map(|session| (key.clone(), session));
-        self.error = result.as_ref().err().map(ToString::to_string);
+        self.started = started.map(|session| (started_key, session));
+        self.error = result
+            .as_ref()
+            .err()
+            .map(crate::surfaces::worktree_restore::format_remote_worktree_error);
         cx.notify();
     }
 
     fn finish_local_chat_launch(
         &mut self,
-        key: &EntryKey,
+        started_key: StartedChatKey,
         started: Option<String>,
         result: &runner_core::protocol::ClientResult<
             crate::surfaces::front_page::client::ChatLaunched,
@@ -3282,7 +3325,7 @@ impl ChatLauncher {
             self.sample_prompt_auto = None;
         }
         self.pending = None;
-        self.started = started.map(|session| (key.clone(), session));
+        self.started = started.map(|session| (started_key, session));
         self.error = result.as_ref().err().map(ToString::to_string);
         cx.notify();
     }
@@ -3628,9 +3671,8 @@ impl NativeRoot {
         crate::surfaces::sidebar::node_project_id(nodes, node)
     }
 
-    /// The launcher page in `scope`. `locked` is a project's +, where the row
-    /// sits under the project and the picker stays on it; every other entry
-    /// draws the row in Recents and leaves the picker free.
+    /// A project's + locks the picker. A role's + anchors the row to that
+    /// role while keeping the picker free.
     pub(crate) fn open_launcher_page(
         &mut self,
         scope: ProjectScope,
@@ -3967,11 +4009,18 @@ impl NativeRoot {
         };
         let scope = request.scope;
         let worktree = request.worktree;
-        let launch = launcher.read(cx).build_chat_launch(
+        let use_role_directory = client.is_remote()
+            && matches!(key, EntryKey::Role(_))
+            && !launcher.read(cx).changed_directory
+            && !launcher.read(cx).honors_displayed_cwd
+            && worktree.is_none()
+            && client.supports(&["role"]);
+        let (launch, started_key) = launcher.read(cx).build_chat_launch(
             &key,
             &scope,
             request.cwd,
             worktree.clone(),
+            use_role_directory,
             placement,
             size,
             initial_prompt,
@@ -3988,10 +4037,6 @@ impl NativeRoot {
             return;
         }
         let directory = self.app_store.read(cx).app_data_dir.clone();
-        let use_role_directory = client.is_remote()
-            && !launcher.read(cx).changed_directory
-            && !launcher.read(cx).honors_displayed_cwd
-            && client.supports(&["role"]);
         let completion_target = client.target.clone();
         let task = spawn_chat_launch_task(
             client,
@@ -4046,12 +4091,18 @@ impl NativeRoot {
                         return;
                     }
                     launcher.update(cx, |launcher, cx| {
-                        launcher.finish_remote_chat_launch(&key, launch.started, &result, cx);
+                        launcher.finish_remote_chat_launch(
+                            started_key,
+                            launch.started,
+                            &result,
+                            cx,
+                        );
                     });
                     if let Ok(output) = result {
-                        let single_pane_role = launch
-                            .placement
-                            .is_none()
+                        let single_pane_role = output
+                            .layout
+                            .as_ref()
+                            .is_none_or(|layout| layout.root.leaves().len() == 1)
                             .then(|| match &key {
                                 EntryKey::Role(id) => launcher
                                     .read(cx)
@@ -4069,16 +4120,12 @@ impl NativeRoot {
                             cx,
                         );
                         root.sync_remote_state(cx);
-                        if let Some(role_handle) = single_pane_role {
-                            root.reveal_started_role(&role_handle, cx);
-                        } else {
-                            root.reveal_started_scope(&scope, cx);
-                        }
+                        root.reveal_started_chat(single_pane_role, &scope, cx);
                     }
                 } else {
                     launcher.update(cx, |launcher, cx| {
                         launcher.finish_local_chat_launch(
-                            &key,
+                            started_key,
                             launch.started.clone(),
                             &result,
                             cx,
