@@ -318,6 +318,7 @@ impl Sidebar {
                         .iter()
                         .map(|project| (project.id.clone(), project.path.clone()))
                         .collect();
+                    this.remote_role_names = Self::remote_role_names_from_catalog(&catalog);
                     if let Some(shell) = this.shell.upgrade() {
                         shell.update(cx, |root, cx| {
                             root.remote_client.apply_fresh_catalog(&guard, catalog, cx);
@@ -379,6 +380,7 @@ impl Sidebar {
                     .iter()
                     .map(|project| (project.id.clone(), project.path.clone()))
                     .collect();
+                this.remote_role_names = Self::remote_role_names_from_catalog(&catalog);
                 let updated_project = crate::surfaces::front_page::model::ProjectDisplay {
                     id: project_id.clone(),
                     name: catalog

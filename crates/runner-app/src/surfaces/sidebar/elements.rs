@@ -72,7 +72,7 @@ pub(crate) fn sidebar_section_header(
 
 pub(crate) struct SidebarItemView {
     pub(crate) title: String,
-    pub(crate) icon: ChatIcon,
+    pub(crate) icon: Option<ChatIcon>,
     pub(crate) live: bool,
     pub(crate) selected: bool,
     pub(crate) pinned: bool,
@@ -102,7 +102,11 @@ pub(crate) fn sidebar_item_row_with(
                 .flex_none()
                 .child(pin_indicator())
         }))
-        .child(sidebar_mark(id, sidebar_icon(&item.icon, item.live)))
+        .children(
+            item.icon
+                .as_ref()
+                .map(|icon| sidebar_mark(id.clone(), icon, item.live)),
+        )
         .map(|row| match subtitle {
             Some(subtitle) => row.child(
                 div()
@@ -119,12 +123,33 @@ pub(crate) fn sidebar_item_row_with(
 }
 
 /// A row's leading mark, named for tests that measure where it is drawn.
-pub(super) fn sidebar_mark(row_id: SharedString, icon: AnyElement) -> gpui::Div {
-    div()
-        .debug_selector(move || format!("SIDEBAR_MARK {row_id}"))
+pub(super) fn sidebar_mark(row_id: SharedString, icon: &ChatIcon, live: bool) -> gpui::Div {
+    let mut mark = div()
+        .debug_selector({
+            let row_id = row_id.clone();
+            move || format!("SIDEBAR_MARK {row_id}")
+        })
         .flex()
-        .flex_none()
-        .child(icon)
+        .flex_none();
+    #[cfg(test)]
+    {
+        let icon_tag = match icon {
+            ChatIcon::Asset { path, .. } => format!("asset:{path}"),
+            ChatIcon::RoleAvatar(seed) => format!("role:{seed}"),
+        };
+        mark = mark.child(
+            div()
+                .debug_selector(move || format!("SIDEBAR_MARK_ICON {row_id} {icon_tag}"))
+                .flex()
+                .flex_none()
+                .child(sidebar_icon(icon, live)),
+        );
+    }
+    #[cfg(not(test))]
+    {
+        mark = mark.child(sidebar_icon(icon, live));
+    }
+    mark
 }
 
 /// The launcher page's place in the tree. It is drawn while the page shows and
@@ -182,7 +207,7 @@ pub(super) fn project_row_action(
     id: SharedString,
     icon: &'static str,
     icon_size: f32,
-    tooltip: &'static str,
+    tooltip: impl Into<SharedString>,
     on_press: impl Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let id = gpui::ElementId::from(id);
@@ -241,13 +266,13 @@ pub(super) fn project_row_action(
     Tooltip::new(tooltip_id, tooltip, button).into_any_element()
 }
 
-pub(crate) fn empty_sidebar_label(label: &'static str) -> AnyElement {
+pub(crate) fn empty_sidebar_label(label: impl Into<SharedString>) -> AnyElement {
     div()
         .px(rems(10. / 16.))
         .py_1()
         .text_size(theme::text_body())
         .text_color(theme::faint())
-        .child(label)
+        .child(label.into())
         .into_any_element()
 }
 

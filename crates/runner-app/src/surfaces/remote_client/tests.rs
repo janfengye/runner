@@ -790,7 +790,7 @@ fn remote_layout_round_trips_through_the_host_desktop_model() {
     let mut cx = TestAppContext::single();
     let (store, _, _) = fixture(&mut cx, temp.path());
     let core = Arc::new(store.read_with(&cx, |store, _| store.test_core.clone()));
-    let host = DaemonCore(Arc::downgrade(&core));
+    let host = DaemonCore::new(Arc::downgrade(&core));
     for sizes in [[0.4, 0.6], [40., 60.], [4., 6.]] {
         let request = serde_json::from_value(serde_json::json!({
             "type":"layout", "id":1,
@@ -7306,13 +7306,13 @@ fn switching_computers_restores_each_hosts_saved_sidebar_view() {
         sidebar.cycle_sidebar_view(cx);
     });
     visual.run_until_parked();
-    let group = visual.debug_bounds("ACTIVE_GROUP_TOGGLE agents").unwrap();
+    let group = visual.debug_bounds("ACTIVE_GROUP_TOGGLE sessions").unwrap();
     visual.simulate_click(group.center(), Default::default());
     visual.run_until_parked();
     let remembered = remote_view(&cx);
     assert!(remembered.0);
     assert!(!remembered.1.is_empty());
-    assert!(remembered.2.contains("agents"));
+    assert!(remembered.2.contains("sessions"));
     assert!(!remembered.3 && !remembered.4);
     assert!(remembered.5.contains("remote-tab"));
 
