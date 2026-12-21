@@ -43,6 +43,7 @@ impl Global for GlobalAppStore {}
 pub(crate) enum StoreRefreshKind {
     Windows,
     Activity,
+    Usage,
     Nodes,
     Missions,
     Runtimes,
@@ -58,7 +59,8 @@ impl StoreRefreshKind {
             "runtime/changed" => Some(Self::Runtimes),
             "onboarding/changed" => Some(Self::Onboarding),
             "telemetry/changed" => Some(Self::Telemetry),
-            "claude_accounts/changed" | "usage/updated" | "session/status" => Some(Self::Activity),
+            "session/status" => Some(Self::Activity),
+            "claude_accounts/changed" | "usage/updated" => Some(Self::Usage),
             "chat/tab-attention-changed" | "chat/layout-changed" => Some(Self::Nodes),
             "event/appended"
                 if event
@@ -103,6 +105,12 @@ impl StoreRefreshKind {
         if self == other {
             return self;
         }
+        if matches!(
+            (self, other),
+            (Self::Usage, Self::Activity) | (Self::Activity, Self::Usage)
+        ) {
+            return Self::Usage;
+        }
         Self::All
     }
 }
@@ -122,6 +130,8 @@ pub(crate) struct StoreRevisions {
     pub(crate) projects: u64,
     pub(crate) missions: u64,
     pub(crate) activity: u64,
+    pub(crate) window_ownership: u64,
+    pub(crate) usage: u64,
     pub(crate) settings: u64,
     pub(crate) locale: u64,
     pub(crate) terminal_settings: u64,
@@ -159,14 +169,26 @@ impl StoreReactions {
 }
 
 impl StoreRevisions {
+    pub(crate) fn attachment_inputs_changed(self, previous: Self) -> bool {
+        self.terminal_structure != previous.terminal_structure
+            || self.sessions != previous.sessions
+            || self.tab_rows != previous.tab_rows
+            || self.window_ownership != previous.window_ownership
+            || self.full_refresh != previous.full_refresh
+            || self.restart != previous.restart
+            || self.error != previous.error
+    }
+
     pub(crate) fn reactions_since(self, previous: Self) -> StoreReactions {
         let mut data_revisions = self;
         data_revisions.terminal_wake = previous.terminal_wake;
         data_revisions.terminal_structure = previous.terminal_structure;
-        let mut non_settings_revisions = data_revisions;
-        non_settings_revisions.settings = previous.settings;
-        non_settings_revisions.mission_settings = previous.mission_settings;
-        non_settings_revisions.shell_settings = previous.shell_settings;
+        let mut shell_data = data_revisions;
+        shell_data.activity = previous.activity;
+        shell_data.worktrees = previous.worktrees;
+        shell_data.settings = previous.settings;
+        shell_data.mission_settings = previous.mission_settings;
+        shell_data.shell_settings = previous.shell_settings;
         StoreReactions {
             sync_error: self.error != previous.error,
             reload_tabs: self.tab_rows != previous.tab_rows,
@@ -178,7 +200,7 @@ impl StoreRevisions {
             mission_settings: self.mission_settings != previous.mission_settings,
             shell_settings: self.shell_settings != previous.shell_settings,
             notify: data_revisions != previous,
-            notify_without_settings: non_settings_revisions != previous,
+            notify_without_settings: shell_data != previous,
             terminal_wake: self.terminal_wake != previous.terminal_wake,
             terminal_structure: self.terminal_structure != previous.terminal_structure,
         }
@@ -262,7 +284,8 @@ impl From<&AppSettings> for ShellSettingsSnapshot {
         settings.terminal_font_size.hash(&mut hasher);
         std::mem::discriminant(&settings.terminal_cursor_style).hash(&mut hasher);
         settings.sidebar_width.to_bits().hash(&mut hasher);
-        settings.sidebar.hash(&mut hasher);
+        settings.sidebar.current.hash(&mut hasher);
+        settings.sidebar.last_view.hash(&mut hasher);
         settings.sidebar_roles_open.hash(&mut hasher);
         settings.sidebar_projects_open.hash(&mut hasher);
         settings.sidebar_chats_open.hash(&mut hasher);
@@ -395,6 +418,7 @@ pub(crate) struct AppStore {
     pub(crate) error: Option<runner_app::i18n::Text>,
     collecting_startup_errors: bool,
     pub(crate) daemon_disconnected: bool,
+    pub(crate) launch_epoch: Arc<AtomicU64>,
     pub(crate) daemon_notice: Option<runner_app::lifecycle::DaemonNotice>,
     pub(crate) stopped_session_count: usize,
     pub(crate) restarted_sessions: Option<usize>,
@@ -1078,6 +1102,7 @@ impl AppStore {
             error: None,
             collecting_startup_errors: true,
             daemon_disconnected: false,
+            launch_epoch: Arc::default(),
             daemon_notice: None,
             stopped_session_count: 0,
             restarted_sessions: None,
@@ -1255,6 +1280,19 @@ impl AppStore {
         self.schedule_refresh(refresh, EntityRefreshKind::None, cx);
     }
 
+    fn replace_window_entries(&mut self, entries: Vec<runner_core::protocol::WindowEntry>) {
+        // An activity refresh also fetches the window registry. Only the inputs
+        // of is_secondary_for can change which window may attach a terminal.
+        if self.window_entries.len() != entries.len()
+            || self.window_entries.iter().zip(&entries).any(|(a, b)| {
+                a.label != b.label || a.subjects != b.subjects || a.focused_at != b.focused_at
+            })
+        {
+            self.revisions.window_ownership = self.revisions.window_ownership.wrapping_add(1);
+        }
+        self.window_entries = entries;
+    }
+
     pub(crate) fn set_window_entries(
         &mut self,
         mut entries: Vec<runner_core::protocol::WindowEntry>,
@@ -1266,7 +1304,7 @@ impl AppStore {
                 .should_exclude_from_snapshot(&entry.label)
         });
         self.window_entries_epoch = self.window_entries_epoch.wrapping_add(1);
-        self.window_entries = entries;
+        self.replace_window_entries(entries);
         self.revisions.activity = self.revisions.activity.wrapping_add(1);
         cx.notify();
     }
@@ -1358,7 +1396,7 @@ impl AppStore {
                                 .window_coordinator
                                 .should_exclude_from_snapshot(&entry.label)
                         });
-                        this.window_entries = entries;
+                        this.replace_window_entries(entries);
                     }
                     this.revisions.activity = this.revisions.activity.wrapping_add(1);
                     cx.notify();
@@ -1586,12 +1624,93 @@ impl AppStore {
                     .window_coordinator
                     .should_exclude_from_snapshot(&entry.label)
             });
-            self.window_entries = entries;
+            self.replace_window_entries(entries);
+        }
+        if refresh == StoreRefreshKind::Usage {
+            self.revisions.usage = self.revisions.usage.wrapping_add(1);
         }
         self.usage = fetched.render.usage;
         self.claude_accounts = fetched.render.claude_accounts;
         self.claude_account_usage = fetched.render.claude_account_usage;
         self.file_link_environment = fetched.render.file_link_environment;
+    }
+
+    pub(crate) async fn refresh_after_launch(
+        store: &Entity<Self>,
+        cx: &mut gpui::AsyncWindowContext,
+    ) -> runner_core::protocol::ClientResult<()> {
+        Self::refresh_after_write(store, true, cx).await
+    }
+
+    pub(crate) async fn refresh_after_write(
+        store: &Entity<Self>,
+        include_sessions: bool,
+        cx: &mut gpui::AsyncApp,
+    ) -> runner_core::protocol::ClientResult<()> {
+        loop {
+            let (client, before, epoch) = store
+                .read_with(cx, |store, _| {
+                    (!store.daemon_disconnected).then(|| {
+                        (
+                            store.client.clone(),
+                            store.revisions,
+                            store.launch_epoch.load(Ordering::Acquire),
+                        )
+                    })
+                })
+                .ok_or_else(|| {
+                    runner_core::protocol::ClientError::msg("Daemon connection changed")
+                })?;
+            let fetched = cx
+                .background_spawn(async move {
+                    let sessions = include_sessions.then(|| fetch_sessions(&client));
+                    (sessions, client.node_list())
+                })
+                .await;
+            let applied = store.update(cx, |store, cx| {
+                if store.daemon_disconnected || store.launch_epoch.load(Ordering::Acquire) != epoch
+                {
+                    return Err(runner_core::protocol::ClientError::msg(
+                        "Daemon connection changed",
+                    ));
+                }
+                let (sessions, nodes) = fetched;
+                let nodes = match nodes {
+                    Ok(nodes) => nodes,
+                    Err(error) => {
+                        store.refresh(StoreRefreshKind::All, cx);
+                        return Err(error);
+                    }
+                };
+                // Another window or daemon event won the race. Only repeat the reads.
+                if before.nodes != store.revisions.nodes
+                    || (include_sessions && before.sessions != store.revisions.sessions)
+                {
+                    return Ok(false);
+                }
+                if let Some(sessions) = sessions {
+                    let (sessions, details) = match sessions {
+                        Ok(snapshot) => snapshot,
+                        Err(error) => {
+                            // A successful placement must still retire its empty launcher.
+                            store.replace_nodes(nodes, cx);
+                            store.refresh(StoreRefreshKind::All, cx);
+                            return Err(error);
+                        }
+                    };
+                    store.sessions = sessions;
+                    store.sessions_loaded = true;
+                    store.session_details = details;
+                    store.revisions.sessions = store.revisions.sessions.wrapping_add(1);
+                    store.prune_local_chat_view_history(cx);
+                }
+                store.replace_nodes(nodes, cx);
+                Ok(true)
+            })?;
+            if applied {
+                return Ok(());
+            }
+        }
     }
 
     pub(crate) fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
@@ -1605,19 +1724,9 @@ impl AppStore {
         &mut self,
         cx: &mut Context<Self>,
     ) -> std::result::Result<(), runner_core::protocol::ClientError> {
-        match self.client.node_list() {
-            Ok(nodes) => {
-                self.revisions.nodes = self.revisions.nodes.wrapping_add(1);
-                self.full_nodes_replaced_revision = self.revisions.nodes;
-                self.node_row_revisions.clear();
-                self.nodes = nodes;
-                self.revisions.tab_rows = self.revisions.tab_rows.wrapping_add(1);
-                self.sync_worktree_checkouts(cx);
-                cx.notify();
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
+        let nodes = self.client.node_list()?;
+        self.replace_nodes(nodes, cx);
+        Ok(())
     }
 
     pub(crate) fn replace_roles(&mut self, roles: Vec<Role>, cx: &mut Context<Self>) {
@@ -1963,11 +2072,11 @@ impl AppStore {
     }
 
     fn refresh_sessions_inner(&mut self) {
-        match self.client.session_list_recent_direct() {
-            Ok(sessions) => {
+        match fetch_sessions(&self.client) {
+            Ok((sessions, details)) => {
                 self.sessions = sessions;
                 self.sessions_loaded = true;
-                self.session_details = self.client.session_details().unwrap_or_default();
+                self.session_details = details;
                 self.revisions.sessions = self.revisions.sessions.wrapping_add(1);
             }
             Err(error) => self.record_error(error.to_string()),
@@ -2185,6 +2294,12 @@ type SessionsRefreshResult = runner_core::protocol::ClientResult<(
     BTreeMap<String, DirectSessionEntry>,
 )>;
 
+fn fetch_sessions(client: &DaemonClient) -> SessionsRefreshResult {
+    client
+        .session_list_recent_direct()
+        .map(|sessions| (sessions, client.session_details().unwrap_or_default()))
+}
+
 type MissionsRefreshResult = runner_core::protocol::ClientResult<(
     Vec<MissionSummary>,
     runner_core::protocol::ClientResult<MissionSessionIndex>,
@@ -2229,16 +2344,15 @@ fn fetch_store_refresh(
 
     let roles = (entity_refresh == EntityRefreshKind::All).then(|| client.role_list());
     let crews = entity_refresh.crews().then(|| client.crew_list_all());
-    let sessions = (refresh == StoreRefreshKind::All).then(|| {
-        client
-            .session_list_recent_direct()
-            .map(|sessions| (sessions, client.session_details().unwrap_or_default()))
-    });
+    let sessions = (refresh == StoreRefreshKind::All).then(|| fetch_sessions(&client));
     let nodes = matches!(refresh, StoreRefreshKind::Nodes | StoreRefreshKind::All)
         .then(|| client.node_list());
     let activity = matches!(
         refresh,
-        StoreRefreshKind::Activity | StoreRefreshKind::Nodes | StoreRefreshKind::All
+        StoreRefreshKind::Activity
+            | StoreRefreshKind::Usage
+            | StoreRefreshKind::Nodes
+            | StoreRefreshKind::All
     )
     .then(|| ActivityRefreshSnapshot {
         counts: client.live_session_counts(),

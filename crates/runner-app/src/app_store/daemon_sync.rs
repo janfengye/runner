@@ -85,6 +85,8 @@ impl AppStore {
     }
 
     pub(crate) fn invalidate_daemon_sync_coordinators(&mut self) {
+        self.launch_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         self.invalidate_usage_sync();
         self.invalidate_grid_hint_sync();
     }
@@ -268,8 +270,8 @@ impl AppStore {
                                         Some((r, changed)) => {
                                             this.usage_sync.confirmed_enabled = Some(r);
                                             if changed {
-                                                this.revisions.activity =
-                                                    this.revisions.activity.wrapping_add(1);
+                                                this.revisions.usage =
+                                                    this.revisions.usage.wrapping_add(1);
                                                 cx.notify();
                                             }
                                         }

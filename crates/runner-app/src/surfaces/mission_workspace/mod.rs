@@ -9,6 +9,8 @@ mod events;
 mod feed;
 mod feed_model;
 mod input;
+#[cfg(test)]
+mod launch_tests;
 mod rail;
 pub(crate) use rail::RemoteMissionFocusHandles;
 mod remote;
@@ -391,6 +393,7 @@ pub(crate) struct MissionWorkspace {
     app_store: Entity<AppStore>,
     store_revisions: StoreRevisions,
     drawer_title_revisions: HashMap<String, u64>,
+    rendered_slot_statuses: RefCell<HashMap<String, Option<runner_core::protocol::AgentStatus>>>,
     attached: HashMap<String, AttachedChat>,
     mission_node_id: Option<String>,
     layout: MissionLayout,
@@ -402,6 +405,11 @@ pub(crate) struct MissionWorkspace {
     #[cfg(test)]
     drawer_close_gates: std::collections::VecDeque<crate::test_support::StagedReplyGate>,
     drawer_resizing: bool,
+    pending_drawer_resizes: usize,
+    pending_drawer_selections: usize,
+    drawer_selection_seq: u64,
+    starting_drawer_shells: HashSet<String>,
+    drawer_write: Option<futures::channel::oneshot::Receiver<()>>,
     closing_drawer_shells: HashSet<String>,
     drawer_exit_codes: HashMap<String, Option<i32>>,
     active: bool,

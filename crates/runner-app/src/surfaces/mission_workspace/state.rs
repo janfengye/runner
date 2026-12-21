@@ -281,6 +281,7 @@ impl MissionWorkspace {
             app_store: app_store.clone(),
             store_revisions,
             drawer_title_revisions: app_store.read(cx).terminal_title_revisions.clone(),
+            rendered_slot_statuses: RefCell::default(),
             attached: HashMap::new(),
             mission_node_id: None,
             layout: MissionLayout::default(),
@@ -292,6 +293,11 @@ impl MissionWorkspace {
             #[cfg(test)]
             drawer_close_gates: std::collections::VecDeque::new(),
             drawer_resizing: false,
+            pending_drawer_resizes: 0,
+            pending_drawer_selections: 0,
+            drawer_selection_seq: 0,
+            starting_drawer_shells: HashSet::new(),
+            drawer_write: None,
             closing_drawer_shells: HashSet::new(),
             drawer_exit_codes: HashMap::new(),
             active: false,
@@ -392,8 +398,17 @@ impl MissionWorkspace {
             pending_mark_viewed_session: None,
             mark_viewed_task: None,
             _store_subscription: cx.observe_in(&app_store, window, |this, _, window, cx| {
+                #[cfg(test)]
+                crate::render_counts::count_render("wake:mission-store", cx);
+                let revisions = this.app_store.read(cx).revisions;
+                let check_attachments = revisions.attachment_inputs_changed(this.store_revisions)
+                    || revisions.missions != this.store_revisions.missions;
                 this.handle_app_store_update(cx);
-                if this.is_active(cx) && !this.presentation.is_remote() && !this.archived() {
+                if check_attachments
+                    && this.is_active(cx)
+                    && !this.presentation.is_remote()
+                    && !this.archived()
+                {
                     let ready_ids = this.unattached_ready_mission_session_ids(cx);
                     if !ready_ids.is_empty() {
                         if let Err(error) =
@@ -449,10 +464,13 @@ impl MissionWorkspace {
         self.drawer_close_focus_token = self.drawer_close_focus_token.wrapping_add(1);
         self.drawer_close_focus_subscription = None;
         self.drawer_resizing = false;
+        self.pending_drawer_resizes = 0;
+        self.pending_drawer_selections = 0;
         self.closing_drawer_shells.clear();
         self.drawer_exit_codes.clear();
         self.mission = None;
         self.sessions.clear();
+        self.rendered_slot_statuses.get_mut().clear();
         self.events.clear();
         self.event_ids.clear();
         self.session_statuses.clear();
@@ -741,9 +759,12 @@ impl MissionWorkspace {
         else {
             return AgentStatus::default();
         };
-        let snapshot = &self.app_store.read(cx).session_statuses;
+        let snapshot = self.app_store.read(cx).session_statuses.get(session_id);
+        let mut rendered = self.rendered_slot_statuses.borrow_mut();
+        if rendered.get(session_id).map(Option::as_ref) != Some(snapshot) {
+            rendered.insert(session_id.to_owned(), snapshot.cloned());
+        }
         let mut status = snapshot
-            .get(session_id)
             .cloned()
             .or_else(|| self.session_observations.get(&session.handle).cloned())
             .unwrap_or_else(|| AgentStatus {
@@ -924,14 +945,102 @@ impl MissionWorkspace {
             return Ok(());
         };
         self.mission_node_id = Some(row.id.clone());
-        self.layout = MissionLayout::from_node_row(&row)?;
+        let mut layout = MissionLayout::from_node_row(&row)?;
+        // A launch can publish its updated shell list before the user's next edit is saved.
+        if self.drawer_resizing || self.pending_drawer_resizes > 0 {
+            layout.drawer.set_height(self.layout.drawer.height());
+        }
+        if self.pending_drawer_selections > 0 {
+            if let Some(active) = self.layout.drawer.active_shell() {
+                layout.drawer.activate(active);
+            }
+            layout
+                .drawer
+                .set_open(self.layout.drawer.open() && !layout.drawer.shells().is_empty());
+        }
+        self.layout = layout;
         Ok(())
     }
 
-    pub(super) fn persist_mission_layout(&self, _cx: &App) -> Result<()> {
-        self.client
-            .save_mission_presentation(self.mission_node_id.as_deref(), &self.layout)?;
-        Ok(())
+    // Layout writes replace the entire drawer. Run them in submission order and
+    // read the current shell list after the previous writer finishes.
+    pub(super) fn queue_drawer_write<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        write: impl FnOnce() -> T + Send + 'static,
+    ) -> gpui::Task<T> {
+        let (done, next) = futures::channel::oneshot::channel();
+        let previous = self.drawer_write.replace(next);
+        cx.spawn(async move |_, cx| {
+            if let Some(previous) = previous {
+                let _ = previous.await;
+            }
+            let result = cx.background_spawn(async move { write() }).await;
+            let _ = done.send(());
+            result
+        })
+    }
+
+    pub(super) fn persist_mission_layout(&mut self, resize: bool, cx: &mut Context<Self>) {
+        if self.presentation.is_remote() {
+            return;
+        }
+        let client = self.client.clone();
+        let node = self.mission_node_id.clone();
+        let generation = self.generation;
+        let desired = self.layout.drawer.clone();
+        if resize {
+            self.pending_drawer_resizes += 1;
+        } else {
+            self.pending_drawer_selections += 1;
+            self.drawer_selection_seq = self.drawer_selection_seq.wrapping_add(1);
+        }
+        let store = self.app_store.clone();
+        let connection =
+            crate::surfaces::front_page::client::LocalPlacement::capture(store.read(cx), None);
+        let epoch = connection.clone();
+        let task = self.queue_drawer_write(cx, move || {
+            connection.check_connection()?;
+            let mut layout = client.mission_presentation(node.as_deref())?;
+            if resize {
+                layout.drawer.set_height(desired.height());
+            } else {
+                if let Some(id) = desired.active_shell() {
+                    layout.drawer.activate(id);
+                }
+                layout
+                    .drawer
+                    .set_open(desired.open() && !layout.drawer.shells().is_empty());
+            }
+            connection.check_connection()?;
+            client.save_mission_presentation(node.as_deref(), &layout)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let refreshed = AppStore::refresh_after_write(&store, false, cx).await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                if resize {
+                    this.pending_drawer_resizes -= 1;
+                } else {
+                    this.pending_drawer_selections -= 1;
+                }
+                if epoch.check_connection().is_ok() && !store.read(cx).daemon_disconnected {
+                    let loaded = this.load_mission_layout(cx);
+                    if let Err(error) = result
+                        .and(refreshed)
+                        .map_err(anyhow::Error::from)
+                        .and(loaded)
+                    {
+                        this.report_error(error.to_string(), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn drawer_session_entry(
@@ -1017,14 +1126,36 @@ impl MissionWorkspace {
             self.mission_pinned(&mission, cx) != self.menu_pinned
                 || self.mission_pin_blocked(&mission, cx) != self.menu_pin_blocked
         });
+        let slot_status_changed = revisions.activity != previous.activity
+            && self.is_active(cx)
+            && !self.presentation.is_remote()
+            && self
+                .rendered_slot_statuses
+                .borrow()
+                .iter()
+                .any(|(id, last)| {
+                    self.app_store.read(cx).session_statuses.get(id) != last.as_ref()
+                });
         if revisions.locale != previous.locale
             || revisions.settings != previous.settings
-            || revisions.worktrees != previous.worktrees
-            || (reactions.terminal_structure && self.is_active(cx))
+            || slot_status_changed
+            || (reactions.terminal_structure
+                && self.is_active(cx)
+                && !self.presentation.is_remote())
             || pin_moved
         {
+            self.rendered_slot_statuses.get_mut().clear();
             cx.notify();
-        } else if drawer_title_changed && self.is_active(cx) {
+            return;
+        }
+        if revisions.worktrees != previous.worktrees
+            && !self.presentation.is_remote()
+            && self.is_active(cx)
+            && self.action_menu.read(cx).is_open()
+        {
+            self.action_menu.update(cx, |_, cx| cx.notify());
+        }
+        if drawer_title_changed && self.is_active(cx) {
             if let Some(region) = self.render_regions.get("mission-drawer-strip").cloned() {
                 region.update(cx, |_, cx| cx.notify());
             } else {
