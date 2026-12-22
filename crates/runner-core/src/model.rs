@@ -5,6 +5,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 pub type Timestamp = DateTime<Utc>;
 pub type Ulid = String;
@@ -22,9 +23,18 @@ impl SignalType {
         &self.0
     }
 
-    /// `session_status` under either its current or its pre-#632 name.
+    pub fn kind(&self) -> Option<SignalKind> {
+        SignalKind::from_name(&self.0)
+    }
+
     pub fn is_session_status(&self) -> bool {
-        KnownSignalType::from_name(&self.0) == Some(KnownSignalType::SessionStatus)
+        self.kind() == Some(SignalKind::SessionStatus)
+    }
+}
+
+impl From<SignalKind> for SignalType {
+    fn from(kind: SignalKind) -> Self {
+        Self::new(kind.as_str())
     }
 }
 
@@ -40,58 +50,274 @@ impl From<String> for SignalType {
     }
 }
 
-pub const ASK_LEAD_REMOVED_HINT: &str =
-    "message a member with `runner msg post --to <handle>`, or ask the person with `runner ask`";
-
-/// Closed set of signal types the CLI recognizes for `runner signal
-/// <type>`. The router still dispatches on `SignalType` (the open
-/// string newtype) so future user-defined types can pass through the
-/// wire envelope unchanged; this enum is just the CLI-input guardrail
-/// against typos and the source of truth for the launch-prompt's
-/// "Allowed signal types" line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum KnownSignalType {
-    MissionGoal,
-    HumanSaid,
-    AskHuman,
-    HumanQuestion,
-    HumanResponse,
+pub enum SignalKind {
+    MissionStart,
+    MissionStopped,
+    MissionReopened,
+    RoleJoined,
+    RoleRemoved,
+    SlotRestarted,
+    Ask,
+    Respond,
+    DismissQuestion,
+    ReopenQuestion,
+    WithdrawQuestion,
     SessionStatus,
+    SessionInterrupted,
     InboxRead,
+    MissionWarning,
 }
 
-impl KnownSignalType {
-    pub const ALL: &'static [KnownSignalType] = &[
-        KnownSignalType::MissionGoal,
-        KnownSignalType::HumanSaid,
-        KnownSignalType::AskHuman,
-        KnownSignalType::HumanQuestion,
-        KnownSignalType::HumanResponse,
-        KnownSignalType::SessionStatus,
-        KnownSignalType::InboxRead,
+impl SignalKind {
+    pub const ALL: &'static [Self] = &[
+        Self::MissionStart,
+        Self::MissionStopped,
+        Self::MissionReopened,
+        Self::RoleJoined,
+        Self::RoleRemoved,
+        Self::SlotRestarted,
+        Self::Ask,
+        Self::Respond,
+        Self::DismissQuestion,
+        Self::ReopenQuestion,
+        Self::WithdrawQuestion,
+        Self::SessionStatus,
+        Self::SessionInterrupted,
+        Self::InboxRead,
+        Self::MissionWarning,
     ];
 
-    pub fn as_str(&self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
-            KnownSignalType::MissionGoal => "mission_goal",
-            KnownSignalType::HumanSaid => "human_said",
-            KnownSignalType::AskHuman => "ask_human",
-            KnownSignalType::HumanQuestion => "human_question",
-            KnownSignalType::HumanResponse => "human_response",
-            KnownSignalType::SessionStatus => "session_status",
-            KnownSignalType::InboxRead => "inbox_read",
+            Self::MissionStart => "mission_start",
+            Self::MissionStopped => "mission_stopped",
+            Self::MissionReopened => "mission_reopened",
+            Self::RoleJoined => "role_joined",
+            Self::RoleRemoved => "role_removed",
+            Self::SlotRestarted => "slot_restarted",
+            Self::Ask => "ask",
+            Self::Respond => "respond",
+            Self::DismissQuestion => "dismiss_question",
+            Self::ReopenQuestion => "reopen_question",
+            Self::WithdrawQuestion => "withdraw_question",
+            Self::SessionStatus => "session_status",
+            Self::SessionInterrupted => "session_interrupted",
+            Self::InboxRead => "inbox_read",
+            Self::MissionWarning => "mission_warning",
         }
     }
 
-    /// The pre-#632 name of `session_status`. Mission logs and briefs
-    /// written before the rename still carry it, so readers accept both.
-    pub const LEGACY_SESSION_STATUS: &'static str = "runner_status";
+    pub fn is_question(self) -> bool {
+        matches!(
+            self,
+            Self::Ask
+                | Self::Respond
+                | Self::DismissQuestion
+                | Self::ReopenQuestion
+                | Self::WithdrawQuestion
+        )
+    }
 
     pub fn from_name(s: &str) -> Option<Self> {
-        if s == Self::LEGACY_SESSION_STATUS {
-            return Some(Self::SessionStatus);
-        }
         Self::ALL.iter().copied().find(|k| k.as_str() == s)
+    }
+}
+
+pub fn is_reserved_signal_sender(handle: &str) -> bool {
+    matches!(handle, "" | "human" | "system" | "router" | "runner")
+}
+
+pub fn format_respond_text(choice: &str, note: Option<&str>) -> String {
+    match note.map(str::trim).filter(|note| !note.is_empty()) {
+        Some(note) => format!("{choice} — {note}"),
+        None => choice.to_owned(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum QuestionOutcome {
+    Answered {
+        choice: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    Dismissed,
+    Withdrawn {
+        reason: String,
+    },
+    Replaced {
+        replacement: String,
+        reason: String,
+    },
+}
+
+#[derive(Clone)]
+pub struct Question {
+    pub ask: Event,
+    pub outcome: Option<QuestionOutcome>,
+}
+
+#[derive(Default)]
+pub struct Questions {
+    active: ActiveAskers,
+    pub by_id: std::collections::BTreeMap<String, Question>,
+}
+
+impl Questions {
+    pub fn at_start<'a>(
+        events: impl IntoIterator<Item = &'a Event>,
+        roster: impl IntoIterator<Item = String>,
+    ) -> Self {
+        Self {
+            active: ActiveAskers::at_start(events, roster),
+            ..Default::default()
+        }
+    }
+
+    pub fn pending_ids(&self) -> impl Iterator<Item = &str> {
+        self.by_id
+            .iter()
+            .filter(|(_, q)| q.outcome.is_none())
+            .map(|(id, _)| id.as_str())
+    }
+
+    pub fn validate(
+        &self,
+        kind: SignalKind,
+        from: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), &'static str> {
+        use SignalKind::*;
+        match kind {
+            Ask | WithdrawQuestion if self.active.accepts(from) => {}
+            Respond | DismissQuestion | ReopenQuestion if from == "human" => {}
+            _ => return Err("invalid question sender"),
+        }
+        if kind == Ask && payload.get("replaces").is_none() {
+            return Ok(());
+        }
+        let key = if kind == Ask {
+            "replaces"
+        } else {
+            "question_id"
+        };
+        let id = payload[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("missing question ID")?;
+        let question = self.by_id.get(id);
+        if kind == ReopenQuestion {
+            return match question.map(|q| &q.outcome) {
+                Some(Some(QuestionOutcome::Dismissed)) => Ok(()),
+                _ => Err("question is not dismissed"),
+            };
+        }
+        let question = question
+            .filter(|q| q.outcome.is_none())
+            .ok_or("question is not pending")?;
+        if matches!(kind, Ask | WithdrawQuestion) {
+            if question.ask.from != from {
+                return Err("only the asker may withdraw or replace this question");
+            }
+            if payload["reason"]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty())
+            {
+                return Err("a nonempty reason is required");
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply in log order. Only accepted question events return a question.
+    pub fn apply(&mut self, event: &Event) -> Option<&Question> {
+        self.active.apply(event);
+        let kind = event.signal_kind().filter(|k| k.is_question())?;
+        let payload = &event.payload;
+        self.validate(kind, &event.from, payload).ok()?;
+        let reason = || {
+            payload["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        if kind == SignalKind::Ask {
+            if self.by_id.contains_key(&event.id) {
+                return None;
+            }
+            if let Some(id) = payload["replaces"].as_str() {
+                self.by_id.get_mut(id)?.outcome = Some(QuestionOutcome::Replaced {
+                    replacement: event.id.clone(),
+                    reason: reason(),
+                });
+            }
+            return Some(
+                self.by_id
+                    .entry(event.id.clone())
+                    .or_insert_with(|| Question {
+                        ask: event.clone(),
+                        outcome: None,
+                    }),
+            );
+        }
+        let q = self.by_id.get_mut(payload["question_id"].as_str()?)?;
+        q.outcome = match kind {
+            SignalKind::Respond => Some(QuestionOutcome::Answered {
+                choice: payload["choice"].as_str().unwrap_or_default().to_owned(),
+                note: payload["note"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            }),
+            SignalKind::DismissQuestion => Some(QuestionOutcome::Dismissed),
+            SignalKind::ReopenQuestion => None,
+            SignalKind::WithdrawQuestion => Some(QuestionOutcome::Withdrawn { reason: reason() }),
+            _ => unreachable!(),
+        };
+        Some(q)
+    }
+}
+
+#[derive(Default)]
+pub struct ActiveAskers(HashSet<String>);
+
+impl ActiveAskers {
+    pub fn at_start<'a>(
+        events: impl IntoIterator<Item = &'a Event>,
+        roster: impl IntoIterator<Item = String>,
+    ) -> Self {
+        let mut active: HashSet<_> = roster.into_iter().collect();
+        let mut joined = HashSet::new();
+        // Handles are never reused. Undo all removals before excluding later joins.
+        for event in events {
+            if let Some((kind, handle)) = event.membership_change() {
+                if kind == SignalKind::RoleJoined {
+                    joined.insert(handle);
+                } else {
+                    active.insert(handle.to_owned());
+                }
+            }
+        }
+        active.retain(|handle| !joined.contains(handle.as_str()));
+        Self(active)
+    }
+
+    pub fn apply(&mut self, event: &Event) {
+        if let Some((kind, handle)) = event.membership_change() {
+            if kind == SignalKind::RoleJoined {
+                self.0.insert(handle.to_owned());
+            } else {
+                self.0.remove(handle);
+            }
+        }
+    }
+
+    pub fn accepts(&self, handle: &str) -> bool {
+        !is_reserved_signal_sender(handle) && self.0.contains(handle)
     }
 }
 
@@ -178,6 +404,22 @@ pub struct Event {
 }
 
 impl Event {
+    pub fn signal_kind(&self) -> Option<SignalKind> {
+        if self.kind != EventKind::Signal {
+            return None;
+        }
+        self.signal_type.as_ref()?.kind()
+    }
+
+    fn membership_change(&self) -> Option<(SignalKind, &str)> {
+        match self.signal_kind()? {
+            kind @ (SignalKind::RoleJoined | SignalKind::RoleRemoved) if self.from == "human" => {
+                Some((kind, self.payload["handle"].as_str()?))
+            }
+            _ => None,
+        }
+    }
+
     pub fn recipients(&self) -> &[String] {
         self.to.as_slice()
     }
@@ -248,6 +490,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replacing_is_atomic_and_only_the_asker_can_retire_a_question() {
+        use serde_json::json;
+        let mut questions = Questions::at_start([], ["qa".into(), "lead".into()]);
+        let event = |id: &str, from: &str, kind: SignalKind, payload| Event {
+            id: id.into(),
+            from: from.into(),
+            kind: EventKind::Signal,
+            signal_type: Some(kind.into()),
+            crew_id: None,
+            mission_id: "m".into(),
+            ts: Utc::now(),
+            to: Default::default(),
+            payload,
+        };
+        questions
+            .apply(&event(
+                "a",
+                "qa",
+                SignalKind::Ask,
+                json!({"on_behalf_of":"lead"}),
+            ))
+            .unwrap();
+        for (id, from, old, reason) in [
+            ("b", "qa", json!(null), "x"),
+            ("b", "qa", json!(3), "x"),
+            ("b", "qa", json!("missing"), "x"),
+            ("a", "qa", json!("a"), "x"),
+            ("b", "lead", json!("a"), "x"),
+            ("b", "qa", json!("a"), "  "),
+        ] {
+            assert!(questions
+                .apply(&event(
+                    id,
+                    from,
+                    SignalKind::Ask,
+                    json!({"replaces":old,"reason":reason})
+                ))
+                .is_none());
+            assert_eq!(questions.pending_ids().collect::<Vec<_>>(), ["a"]);
+        }
+        let withdraw = |from| {
+            event(
+                "w",
+                from,
+                SignalKind::WithdrawQuestion,
+                json!({"question_id":"b","reason":" done "}),
+            )
+        };
+        questions
+            .apply(&event(
+                "b",
+                "qa",
+                SignalKind::Ask,
+                json!({"replaces":"a","reason":" revised "}),
+            ))
+            .unwrap();
+        assert_eq!(questions.pending_ids().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(
+            serde_json::to_value(&questions.by_id["a"].outcome).unwrap(),
+            json!({"kind":"replaced","replacement":"b","reason":"revised"})
+        );
+        assert!(questions.apply(&withdraw("lead")).is_none());
+        assert!(questions.apply(&withdraw("qa")).is_some());
+        assert!(questions.apply(&withdraw("qa")).is_none());
+        assert_eq!(questions.pending_ids().count(), 0);
+    }
+
+    #[test]
     fn signal_event_roundtrips_as_documented_envelope() {
         let json = serde_json::json!({
             "id": "01HG3K1YRG7RQ3N9ABCDEFGHJK",
@@ -271,18 +581,43 @@ mod tests {
     }
 
     #[test]
-    fn known_signal_type_roundtrips_through_from_name() {
-        for kind in KnownSignalType::ALL {
-            assert_eq!(KnownSignalType::from_name(kind.as_str()), Some(*kind));
+    fn signal_kinds_and_unknown_envelopes() {
+        assert_eq!(SignalKind::ALL.len(), 15);
+        for &kind in SignalKind::ALL {
+            assert_eq!(SignalType::from(kind).kind(), Some(kind));
         }
-        assert_eq!(KnownSignalType::from_name("not_a_real_type"), None);
-        assert_eq!(
-            KnownSignalType::from_name("runner_status"),
-            Some(KnownSignalType::SessionStatus)
-        );
-        assert!(SignalType::new("runner_status").is_session_status());
+        for name in [
+            "mission_goal",
+            "human_said",
+            "ask_lead",
+            "runner_status",
+            "ask_human",
+            "human_question",
+            "human_response",
+            "future",
+        ] {
+            let event: Event = serde_json::from_value(serde_json::json!({
+                "id":"1", "ts": Utc::now(), "mission_id":"m", "kind":"signal", "from":"coder", "type":name
+            })).unwrap();
+            assert_eq!(event.signal_kind(), None);
+            assert_eq!(event.signal_type.unwrap().as_str(), name);
+        }
+        assert!(!SignalType::new("runner_status").is_session_status());
         assert!(SignalType::new("session_status").is_session_status());
-        assert!(!SignalType::new("ask_human").is_session_status());
+    }
+
+    #[test]
+    fn reserved_senders_and_answer_text() {
+        for handle in ["", "human", "system", "router", "runner"] {
+            assert!(is_reserved_signal_sender(handle));
+        }
+        assert!(!is_reserved_signal_sender("coder"));
+        assert_eq!(format_respond_text("yes", None), "yes");
+        assert_eq!(format_respond_text("yes", Some("  ")), "yes");
+        assert_eq!(
+            format_respond_text("yes", Some("  Friday  ")),
+            "yes — Friday"
+        );
     }
 
     #[test]

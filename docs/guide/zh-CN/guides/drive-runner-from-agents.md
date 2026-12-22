@@ -15,7 +15,7 @@ runner role list --json
 
 启用 **设置 → 通用 → 命令行 → 供智能体使用的 Runner 技能（Settings → General → Command line → Runner skill for agents）** 后，Runner 会为检测到的智能体安装技能。技能引导智能体读取 `runner help agents`。委派工作前请让智能体阅读此指南；指令与本地二进制版本匹配。
 
-角色使用唯一代号。小队和项目接受 ID 或精确名称。任务和直接聊天会话接受 ID 或唯一前缀。`--json` 提供结构化输出，`-q` 仅输出结果 ID；两者互斥。
+角色使用唯一代号。小队和项目接受 ID 或精确名称。任务和会话（直接聊天、终端与任务成员）在调用者允许范围内接受完整 ID 或唯一前缀。`--json` 提供结构化输出，`-q` 仅输出结果 ID；两者互斥。
 
 ## 启动并跟进小队
 
@@ -36,7 +36,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Mission start failed' }
 runner mission feed $mission --watch --json
 ```
 
-将小队名、标题和目录替换为自己的值。`--goal-file -` 从标准输入读取；使用文件路径可避免不同 Shell 的输入重定向差异。使用 `--project "My app"` 可将任务归入指定项目（项目已绑定文件夹时默认使用该文件夹），也可同时加上 `--cwd` 在其他目录启动。在 `runner mission start` 或 `runner chat start` 时传入 `--worktree <branch>`（可选 `--base <ref>`），可在 `.worktrees/` 下为本次启动创建或复用链接工作树；也可以通过 `runner worktree create|list|remove` 单独管理工作树（见 [CLI 参考](../reference/cli.md#runner-worktree)）。若未在首次引导中取消勾选，引导会创建 **Pair coding** 起步小队；如果尚未存在任何小队，省略 `--crew` 时会提示如何创建。
+将小队名、标题和目录替换为自己的值。`--goal-file -` 从标准输入读取；使用文件路径可避免不同 Shell 的输入重定向差异。使用 `--project "My app"` 可将任务归入指定项目（项目已绑定文件夹时默认使用该文件夹），也可同时加上 `--cwd` 在其他目录启动。在 `runner mission start` 或 `runner session start` 时传入 `--worktree <branch>`（可选 `--base <ref>`），可在 `.worktrees/` 下为本次启动创建或复用链接工作树；也可以通过 `runner worktree create|list|remove` 单独管理工作树（见 [CLI 参考](../reference/cli.md#runner-worktree)）。若未在首次引导中取消勾选，引导会创建 **Pair coding** 起步小队；如果尚未存在任何小队，省略 `--crew` 时会提示如何创建。
 
 监控命令（`--watch`，也兼容 `--follow`）会显示新事件，直到任务结束或所有会话退出。按 **Ctrl+C** 只结束监控，不会停止任务。可以在一个终端中保持监控，另开终端运行其他命令。如果你只想阻塞等待任务已稳定、需要处理、失败或结束，而不是持续流式查看事件，请使用下方的 `runner mission wait`。
 
@@ -53,7 +53,7 @@ runner mission unlink <mission-id>
 runner mission list --linked-here
 ```
 
-`mission link` 把已有任务关联到当前所在的聊天，在聊天外则关联到 `--chat` 指定的聊天；任务已有关联时会改为新聊天。只能关联未归档的智能体聊天，且它须与任务属于同一项目，或两者都不属于项目。`mission unlink` 解除关联。`mission list --linked-here` 列出关联到当前聊天的任务，便于智能体在上下文压缩后重新找到它们。也可以在左侧边栏中关联，见[聊天与窗口](chats-and-windows.md#聊天下方的关联任务)。
+`mission link` 把已有任务关联到当前所在的聊天，在聊天外则关联到 `--chat` 指定的聊天；任务已有关联时会改为新聊天（任务成员不可运行 `mission link`）。只能关联未归档的智能体聊天，且它须与任务属于同一项目，或两者都不属于项目。`mission unlink` 解除关联。`mission list --linked-here` 列出关联到当前聊天的任务，便于智能体在上下文压缩后重新找到它们。也可以在左侧边栏中关联，见[聊天与窗口](chats-and-windows.md#聊天下方的关联任务)。
 
 Runner 聊天之外的智能体没有关联，也收不到汇报。它会告诉你任务 ID，你可以在应用中或用 `runner mission feed <mission-id> --watch` 跟进任务。需要在同样状态切换时被唤醒的外部协调器或脚本可以阻塞在 `runner mission wait <mission-id> [--json] [--timeout <duration>]`：它静默等待直到任务已稳定（`0`）、需要处理（`10`）、失败（`11`）、已中断/已停止/已归档（`12`）或达到 `--timeout`（`13`），随后向 stdout 打印一次 `mission show` 快照并退出。
 
@@ -68,17 +68,35 @@ runner mission wait <mission-id> --json --timeout 30m
 ```sh
 runner mission show <mission-id> --json
 runner msg post --mission <mission-id> --to coder "Keep the change limited to the parser."
-runner mission answer <mission-id> <question-id> <choice>
-runner mission answer <mission-id> <question-id> <choice> --note "Only after the migration lands."
+runner mission answer <mission-id> <ask-id> <choice>
+runner mission answer <mission-id> <ask-id> <choice> --note "Only after the migration lands."
 runner mission stop <mission-id>
 runner mission archive <mission-id>
 ```
 
-`mission answer` 接受 `mission show` 列出的待回答问题 ID，也接受消息流中该成员 `ask_human` 事件的 ID。其他 ID（包括已回答问题的 ID）会被拒绝，并列出待回答问题的 ID，因此回答不会被静默丢弃。
+从 `runner mission show <mission-id>` 或 `runner mission feed <mission-id> --json` 获取待回答问题的 `ask` 事件 ID。在任务外运行 `mission answer`。在成员会话中运行该命令会以退出码 2 退出。如果 ID 不存在或问题已经回答，Runner 会拒绝操作并列出待回答问题的 ID。
 
-如果回答需要附带选项无法表达的条件，请添加 `--note <text>` 或 `--note-file <path>`（`-` 表示从标准输入读取）。提问的成员会在同一条收件箱消息中收到选项和备注。空白备注会被拒绝。备注只发送给提问的成员：应用的任务消息流只显示所选选项。
+如果回答需要附带选项无法表达的条件，请添加 `--note <text>` 或 `--note-file <path>`（`-` 表示从标准输入读取）。提问的成员会在同一条收件箱消息中收到选项和备注。空白备注会被拒绝。所有能查看消息流的人都会看到“选项 — 备注”。
 
-在任务内，成员可以使用 `runner msg post --to reviewer "Ready for review"` 和 `runner msg read`，无需任务 ID。在任务内，`msg post`、`signal` 和 `ask` 只作用于调用者所在的任务；传入其他任务的 `--mission` 会被拒绝。任务外的写操作需要 `--mission`。外部调用者未使用 `--as` 时以操作者身份发言；不要用 `--as` 冒充其他成员。
+成员在自己的任务内使用 `runner msg post --to reviewer "Ready for review"`、`runner msg read` 和 `runner ask "Proceed?" --choices "yes,no"`。跨任务写入会被拒绝。上下文压缩后，用 `runner mission show` 查看任务目标。如果恢复的会话早于改用 `ask` 事件的版本，请用 `runner ask` 重新提出尚未回答的问题。在任务外，`runner msg post --mission <mission-id>` 默认以操作者身份发言，除非指定了 `--as`。`runner ask --mission <mission-id> --as <handle> "Proceed?"` 会返回问题 ID。只使用自己持有的代号。
+
+只有在你明确要求时，关联聊天才应在任务外忽略或重新打开问题。两种操作都不会发送回复。在任务内运行会以退出码 2 退出。用 `mission show` 的 `DISMISSED QUESTIONS` 部分或 JSON 中的 `dismissed_asks` 找回已忽略问题的 ID。
+
+```sh
+runner mission dismiss-question <mission-id> <ask-id>
+runner mission reopen-question <mission-id> <ask-id>
+```
+
+`runner ask` 输出已发布的问题 ID。`-q` 只输出 ID，`--json` 输出完整事件。只有提问者可以撤回或替换自己的待回答问题。以下两条命令任选其一，都需要填写原因。替代问题有自己的 ID。
+
+```sh
+runner ask --withdraw <ask-id> --reason "The test finished."
+runner ask "Which build?" --choices "Debug,Release" --replaces <ask-id> --reason "Both builds are ready."
+```
+
+任务内使用当前成员身份，不能指定 `--as` 或其他任务。任务外还需指定 `--mission <mission-id> --as <handle>`。只有明确回答才能传达决定。
+
+纯文本消息流和 `--watch` 默认隐藏常规状态事件、已读回执和回答的收件箱副本，即使指定了 `--from` 也一样。用 `--all` 查看这些事件，或用 `--types message` 查看全部消息。未指定筛选条件的单次 `--json` 查询返回原始事件。`--watch --json` 保留默认筛选规则，并分别输出 `payload.choice`、`payload.note` 和 `next_offset` 字段。
 
 向本机任务分享证据时，可按所需顺序重复使用 `--image` 和 `--file`。以下命令在任务内运行。
 
@@ -114,10 +132,15 @@ runner mission add-role <returned-mission-id> reviewer --task "Review the coder'
 
 ## 查找并抓取活动会话
 
-不带过滤参数时，`runner session list` 保持原有的最近直接聊天列表。传入 `--live`、`--project <id-or-name>`、`--mission <id-or-prefix>`、`--tab <tab-id|here>` 和 `--search <text>` 的任意组合时，会按“与”条件过滤调用者可见的未归档直接聊天、Shell 和任务成员。在任务外部可查看跨项目的本机符合条件会话；在任务内部仅能查看自己任务的活动成员和抽屉 Shell。在单个已保存标签页中的直接聊天里可使用 `--tab here`；Shell 和任务成员会拒绝 `here`。
+在任务外部，使用 `runner session start (<role> | --runtime <rt> | --shell)` 启动智能体聊天或独立终端标签页；智能体聊天支持 `--prompt <text>` 或 `--prompt-file <path|->` 发送首轮用户提示（Windows 上还支持 `--target <native|wsl>`）。`--runtime shell` 与 `--shell` 等价，且会拒绝仅适用于智能体的参数。直接聊天还支持 `runner session rename`、`pin`、`unpin`、`fork`、`archive`（可选 `--with-missions`）与 `unarchive`。
+
+无论是否传入过滤参数，`runner session list` 均使用统一的作用域列表和 JSON 结构。可按“与”条件自由组合 `--live`、`--kind chat|member|shell`、`--project <id-or-name>`、`--mission <id-or-prefix>`、`--tab <tab-id|here>` 与 `--search <text>`；也可在任务外部传入 `--archived` 列出已归档直接聊天（仅可与 `--project`、`--search` 和 `--kind chat` 组合）。在任务外部可查看跨项目的本机符合条件会话；在任务内部仅能查看自己任务的活动成员和抽屉 Shell。在单个已保存标签页中的直接聊天里可使用 `--tab here`；Shell 和任务成员会拒绝 `here`。`runner session show [session]` 在会话内默认使用 `RUNNER_SESSION_ID`，在允许范围内按完整 ID 或唯一前缀解析（任务外部还接受已归档完整 ID），并为活动 Shell 显示 `LIVE CWD` 与 `FOREGROUND` 状态。在任务内部，`runner session stop` 仅限停止本任务的抽屉 Shell，而 `start`、`resume`、`restart`、`archive`、`unarchive`、`rename`、`pin`、`unpin` 与 `fork` 仅限任务外操作者执行。
 
 ```sh
+runner session start coder --project "My app" --prompt "Audit the parser tests."
+runner session start --shell --cwd /absolute/path/to/project
 runner session list --live --json
+runner session list --kind chat --archived
 runner session list --mission <mission-id> --search reviewer
 runner session capture <session-id> --history 80 --unwrap --trim
 runner session capture <session-id> --format plain --lines 40 --json

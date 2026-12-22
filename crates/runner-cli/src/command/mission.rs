@@ -217,23 +217,24 @@ pub(super) async fn run_mission(
             chat,
             no_report,
         } => {
+            if matches!(context, BusContext::Mission(_)) {
+                return Err(CliError::usage(
+                    "runner mission link is for the person or an external operator; ask the person to link a mission",
+                ));
+            }
+            if let Some(chat) = chat.as_deref() {
+                validate_session_ref("runner mission link", chat)?;
+            }
             let mission_id = resolve_mission(client, mission).await?;
-            let chat = match (chat, session) {
-                (Some(chat), _) => resolve_session(client, chat).await?,
-                (None, Some(session)) => session.to_owned(),
-                (None, None) => unreachable!("require_chat refuses a link with no chat"),
-            };
-            call(
-                client,
-                "mission_link",
-                json!({
-                    "mission_id": mission_id,
-                    "session_id": chat,
-                    "no_report": no_report,
-                    "caller_session_id": session,
-                }),
-            )
-            .await
+            let caller = session_caller(context, session)?;
+            let linked = client
+                .mission_link_scoped(caller, mission_id, chat.clone(), *no_report)
+                .await?;
+            let value = serde_json::to_value(linked).map_err(|error| CliError {
+                code: 1,
+                message: error.to_string(),
+            })?;
+            response(value)
         }
         MissionCommand::Unlink { mission } => {
             let mission_id = resolve_mission(client, mission).await?;
@@ -263,6 +264,27 @@ pub(super) async fn run_mission(
             .await
         }
         MissionCommand::Wait { .. } => unreachable!("handled in run_remote"),
+        MissionCommand::DismissQuestion {
+            mission,
+            question_id,
+        }
+        | MissionCommand::ReopenQuestion {
+            mission,
+            question_id,
+        } => {
+            let kind = if matches!(command, MissionCommand::DismissQuestion { .. }) {
+                SignalKind::DismissQuestion
+            } else {
+                SignalKind::ReopenQuestion
+            };
+            let mission_id = resolve_mission(client, mission).await?;
+            call(
+                client,
+                "mission_signal",
+                mission_signal_args(&mission_id, kind, json!({"question_id":question_id}), None),
+            )
+            .await
+        }
         MissionCommand::Answer {
             mission,
             question_id,
@@ -277,7 +299,7 @@ pub(super) async fn run_mission(
             call(
                 client,
                 "mission_signal",
-                mission_signal_args(&mission_id, "human_response", payload, None),
+                mission_signal_args(&mission_id, SignalKind::Respond, payload, None),
             )
             .await
         }

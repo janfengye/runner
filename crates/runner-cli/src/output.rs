@@ -27,8 +27,8 @@ pub enum View {
     MissionShow,
     MissionLink,
     MissionFeed,
+    AllMissionFeed,
     SessionList,
-    FilteredSessionList,
     SessionCapture,
     SessionWrite,
     SessionShow,
@@ -155,9 +155,10 @@ fn render_default(view: View, value: &Value) -> Vec<String> {
         View::Mission => render_mission(value),
         View::MissionShow => render_mission_show(value),
         View::MissionLink => render_mission_link(value),
-        View::MissionFeed => render_mission_feed(value),
+        View::MissionFeed | View::AllMissionFeed => {
+            render_mission_feed(value, view == View::AllMissionFeed)
+        }
         View::SessionList => render_session_list(value),
-        View::FilteredSessionList => render_filtered_session_list(value),
         View::SessionCapture => vec![text(value.get("content"))],
         View::SessionWrite => render_session_write(value),
         View::SessionShow => render_session_show(value),
@@ -623,6 +624,14 @@ fn render_mission_show(value: &Value) -> Vec<String> {
         ("LINKED TO", Some(&linked)),
     ]);
 
+    if let Some(goal) = mission["goal_override"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+    {
+        lines.push(String::new());
+        lines.push("GOAL".to_owned());
+        lines.extend(goal.lines().map(str::to_owned));
+    }
     let latest = value
         .get("latest_session_status_by_handle")
         .and_then(Value::as_object);
@@ -657,27 +666,31 @@ fn render_mission_show(value: &Value) -> Vec<String> {
         ));
     }
 
-    let asks = value
-        .get("pending_asks")
-        .and_then(Value::as_array)
-        .map(|asks| {
-            asks.iter()
-                .map(|ask| {
-                    vec![
-                        cell(ask.get("question_id")),
-                        cell(ask.get("asker")),
-                        cell(ask.get("prompt")),
-                        choices(ask.get("choices")),
-                    ]
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    if !asks.is_empty() {
-        lines.push(String::new());
-        lines.extend(table(&["QUESTION ID", "ASKER", "PROMPT", "CHOICES"], asks));
+    for key in ["pending_asks", "dismissed_asks"] {
+        let asks = value
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|asks| {
+                asks.iter()
+                    .map(|ask| {
+                        vec![
+                            cell(ask.get("question_id")),
+                            cell(ask.get("asker")),
+                            cell(ask.get("prompt")),
+                            choices(ask.get("choices")),
+                        ]
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if !asks.is_empty() {
+            lines.push(String::new());
+            if key == "dismissed_asks" {
+                lines.push("DISMISSED QUESTIONS".to_owned());
+            }
+            lines.extend(table(&["QUESTION ID", "ASKER", "PROMPT", "CHOICES"], asks));
+        }
     }
-
     let warnings = value
         .get("recent_warnings")
         .and_then(Value::as_array)
@@ -718,8 +731,8 @@ fn displayed_mission_status(
     }
 }
 
-fn render_mission_feed(value: &Value) -> Vec<String> {
-    let mut lines = feed_event_lines(value);
+fn render_mission_feed(value: &Value, all: bool) -> Vec<String> {
+    let mut lines = feed_event_lines(value, all);
     let skipped = value
         .get("skipped")
         .and_then(Value::as_array)
@@ -732,7 +745,7 @@ fn render_mission_feed(value: &Value) -> Vec<String> {
     lines
 }
 
-fn feed_event_lines(value: &Value) -> Vec<String> {
+fn feed_event_lines(value: &Value, all: bool) -> Vec<String> {
     let mut events = value
         .get("events")
         .and_then(Value::as_array)
@@ -769,7 +782,7 @@ fn feed_event_lines(value: &Value) -> Vec<String> {
                     })
                     .unwrap_or_else(|| "all".to_owned()),
                 cell_width(kind, 24),
-                event_text(event),
+                event_text(event, all),
             )
         })
         .collect()
@@ -777,6 +790,7 @@ fn feed_event_lines(value: &Value) -> Vec<String> {
 
 pub fn write_feed_events(
     value: &Value,
+    all: bool,
     json: bool,
     quiet: bool,
     writer: &mut impl std::io::Write,
@@ -793,7 +807,7 @@ pub fn write_feed_events(
             .cmp(&text(right.get("ts")))
             .then_with(|| text(left.get("id")).cmp(&text(right.get("id"))))
     });
-    let human = feed_event_lines(value);
+    let human = feed_event_lines(value, all);
     for (index, entry) in events.into_iter().enumerate() {
         let event = entry.get("event").unwrap_or(entry);
         if json {
@@ -821,8 +835,51 @@ pub fn attachment_summary(payload: &Value) -> String {
     }
 }
 
-fn event_text(event: &Value) -> String {
+fn event_text(event: &Value, all: bool) -> String {
     let payload = event.get("payload").unwrap_or(&Value::Null);
+    if event["kind"] == "signal" {
+        use runner_core::SignalKind::*;
+        if all
+            && event["type"]
+                .as_str()
+                .and_then(runner_core::SignalKind::from_name)
+                .is_some_and(|kind| {
+                    matches!(kind, DismissQuestion | ReopenQuestion | WithdrawQuestion)
+                        || (kind == Ask && payload.get("replaces").is_some())
+                })
+        {
+            return payload.to_string();
+        }
+        let reason = payload["reason"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match event["type"]
+            .as_str()
+            .and_then(runner_core::SignalKind::from_name)
+        {
+            Some(DismissQuestion | ReopenQuestion) if event["from"] == "human" => {
+                if let Some(id) = payload["question_id"].as_str() {
+                    return format!("question {id}");
+                }
+            }
+            Some(WithdrawQuestion) => {
+                if let (Some(id), Some(why)) = (payload["question_id"].as_str(), reason) {
+                    return format!("question {id} — {}", clean_and_truncate(why, 72));
+                }
+            }
+            Some(Ask) => {
+                if let (Some(id), Some(why)) = (payload["replaces"].as_str(), reason) {
+                    return format!(
+                        "{} (replaces {id} — {})",
+                        cell_width(payload.get("prompt"), 72),
+                        clean_and_truncate(why, 72)
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
     if event["kind"] == "message" && payload["attachments"].is_array() {
         let body = payload["text"]
             .as_str()
@@ -833,6 +890,19 @@ fn event_text(event: &Value) -> String {
             .trim()
             .to_owned();
     }
+    if event["kind"] == "signal"
+        && event["from"] == "human"
+        && event["type"]
+            .as_str()
+            .and_then(runner_core::SignalKind::from_name)
+            == Some(runner_core::SignalKind::Respond)
+    {
+        let text = runner_core::model::format_respond_text(
+            payload["choice"].as_str().unwrap_or_default(),
+            payload["note"].as_str(),
+        );
+        return clean_and_truncate(&text, 72);
+    }
     for key in ["text", "message", "prompt", "question", "choice", "note"] {
         if let Some(value) = payload.get(key) {
             return cell_width(Some(value), 72);
@@ -842,38 +912,6 @@ fn event_text(event: &Value) -> String {
 }
 
 fn render_session_list(value: &Value) -> Vec<String> {
-    let rows = array(value)
-        .iter()
-        .map(|row| {
-            let title = row
-                .get("title")
-                .filter(|value| !value.is_null())
-                .or_else(|| row.get("live_title").filter(|value| !value.is_null()))
-                .or_else(|| row.get("display_name"));
-            let role = row
-                .get("handle")
-                .filter(|value| !value.is_null())
-                .or_else(|| row.get("role_id"));
-            vec![
-                cell(row.get("session_id")),
-                cell(row.get("agent_runtime")),
-                cell(role),
-                cell(title),
-                cell(row.get("status")),
-                cell(row.get("activity")),
-                cell(row.get("cwd")),
-            ]
-        })
-        .collect();
-    table(
-        &[
-            "ID", "RUNTIME", "ROLE", "TITLE", "STATUS", "ACTIVITY", "CWD",
-        ],
-        rows,
-    )
-}
-
-fn render_filtered_session_list(value: &Value) -> Vec<String> {
     let rows = array(value)
         .iter()
         .map(|row| {
@@ -902,62 +940,147 @@ fn render_filtered_session_list(value: &Value) -> Vec<String> {
                 cell(row.get("status")),
                 cell(row.get("kind")),
                 cell(Some(&label)),
+                cell(row.get("runtime")),
                 cell(row.get("project_id")),
                 cell(scope),
             ]
         })
         .collect();
     table(
-        &["ID", "STATUS", "KIND", "TITLE", "PROJECT", "TAB / MISSION"],
+        &[
+            "ID",
+            "STATUS",
+            "KIND",
+            "TITLE",
+            "RUNTIME",
+            "PROJECT",
+            "TAB / MISSION",
+        ],
         rows,
     )
 }
 
-fn render_session_show(value: &Value) -> Vec<String> {
-    let status = value.get("agent_status").unwrap_or(&Value::Null);
-    let observation = status.get("observation").unwrap_or(&Value::Null);
-    let waits = observation
-        .get("interactions")
-        .and_then(Value::as_array)
-        .map(|values| values.len().to_string())
-        .unwrap_or_else(|| "0".into());
-    let waits = Value::String(waits);
-    let speed = Value::String(match value.get("agent_speed").and_then(Value::as_str) {
-        Some(speed) => speed.to_owned(),
-        None => "default (Codex config)".to_owned(),
+fn format_session_show_status(value: &Value) -> Value {
+    let kind = value.get("kind").and_then(Value::as_str);
+    let status = value.get("status").and_then(Value::as_str);
+    let lifecycle = value.get("lifecycle").and_then(Value::as_str).or_else(|| {
+        value
+            .get("agent_status")
+            .and_then(|s| s.get("lifecycle"))
+            .and_then(Value::as_str)
     });
-    let mut fields = vec![
+    let activity = value.get("activity").and_then(Value::as_str);
+
+    if status == Some("crashed") {
+        return Value::String("crashed".into());
+    }
+    if lifecycle == Some("stopped") || status == Some("stopped") {
+        return Value::String("stopped".into());
+    }
+    if lifecycle == Some("error") {
+        return Value::String("error".into());
+    }
+    let base = lifecycle.or(status).unwrap_or("-");
+    if kind == Some("shell") {
+        return Value::String(base.to_owned());
+    }
+    match activity {
+        Some(act) if act != "unavailable" => Value::String(format!("{base} ({act})")),
+        _ => Value::String(base.to_owned()),
+    }
+}
+
+fn render_session_show(value: &Value) -> Vec<String> {
+    let kind = value.get("kind").and_then(Value::as_str);
+    let is_shell = kind == Some("shell");
+    let status_summary = format_session_show_status(value);
+    let runtime = value.get("runtime").or_else(|| value.get("agent_runtime"));
+    let command = value.get("command").or_else(|| value.get("agent_command"));
+    let title = value
+        .get("title")
+        .filter(|v| !v.is_null())
+        .or_else(|| value.get("live_title").filter(|v| !v.is_null()));
+
+    let mut fields: Vec<(&str, Option<&Value>)> = vec![
         ("ID", value.get("session_id").or_else(|| value.get("id"))),
+        ("KIND", value.get("kind")),
+        ("TITLE", title),
         ("MISSION", value.get("mission_id")),
         ("PROJECT", value.get("project_name")),
-        ("RUNTIME", value.get("agent_runtime")),
-        ("ROLE", value.get("handle").or_else(|| value.get("role_id"))),
-        ("COMMAND", value.get("agent_command")),
-        ("MODEL", value.get("agent_model")),
-        ("EFFORT", value.get("agent_effort")),
+        ("TAB", value.get("tab_id")),
+        ("RUNTIME", runtime),
     ];
-    if value
-        .get("agent_runtime")
-        .and_then(Value::as_str)
-        .is_some_and(|key| {
+
+    let speed_val;
+    let waits_val;
+    if !is_shell {
+        if kind == Some("member") {
+            fields.push(("HANDLE", value.get("handle")));
+        }
+        fields.push((
+            "ROLE",
+            value
+                .get("role_handle")
+                .or_else(|| value.get("handle"))
+                .or_else(|| value.get("role_id")),
+        ));
+        fields.push(("COMMAND", command));
+        fields.push((
+            "MODEL",
+            value.get("model").or_else(|| value.get("agent_model")),
+        ));
+        fields.push((
+            "EFFORT",
+            value.get("effort").or_else(|| value.get("agent_effort")),
+        ));
+        if runtime.and_then(Value::as_str).is_some_and(|key| {
             runner_daemon::runtimes::for_key(key)
                 .capabilities()
                 .codex_speed
-        })
-    {
-        fields.push(("SPEED", Some(&speed)));
+        }) {
+            speed_val = Value::String(
+                match value
+                    .get("speed")
+                    .or_else(|| value.get("agent_speed"))
+                    .and_then(Value::as_str)
+                {
+                    Some(speed) => speed.to_owned(),
+                    None => "default (Codex config)".to_owned(),
+                },
+            );
+            fields.push(("SPEED", Some(&speed_val)));
+        }
+        let agent_status = value.get("agent_status").unwrap_or(&Value::Null);
+        let observation = agent_status.get("observation").unwrap_or(&Value::Null);
+        waits_val = Value::String(
+            observation
+                .get("interactions")
+                .and_then(Value::as_array)
+                .map(|values| values.len().to_string())
+                .unwrap_or_else(|| "0".into()),
+        );
+        fields.extend([
+            ("STATUS", Some(&status_summary)),
+            ("SOURCE", observation.get("source")),
+            ("OUTCOME", observation.get("outcome")),
+            ("DETAIL", observation.get("detail")),
+            ("WAITS", Some(&waits_val)),
+            ("CWD", value.get("cwd")),
+        ]);
+    } else {
+        fields.push(("COMMAND", command));
+        fields.push(("STATUS", Some(&status_summary)));
+        fields.push(("CWD", value.get("cwd")));
+        if value.get("status").and_then(Value::as_str) == Some("running")
+            || value.get("live_cwd").is_some_and(|v| !v.is_null())
+            || value
+                .get("has_foreground_process")
+                .is_some_and(|v| !v.is_null())
+        {
+            fields.push(("LIVE CWD", value.get("live_cwd")));
+            fields.push(("FOREGROUND", value.get("has_foreground_process")));
+        }
     }
-    fields.extend([
-        ("ROW STATUS", value.get("status")),
-        ("LIFECYCLE", status.get("lifecycle")),
-        ("ACTIVITY", observation.get("activity")),
-        ("RAW ACTIVITY", value.get("activity")),
-        ("SOURCE", observation.get("source")),
-        ("OUTCOME", observation.get("outcome")),
-        ("DETAIL", observation.get("detail")),
-        ("WAITS", Some(&waits)),
-        ("CWD", value.get("cwd")),
-    ]);
     key_values(&fields)
 }
 
@@ -1234,6 +1357,42 @@ mod tests {
     }
 
     #[test]
+    fn question_feed_shows_target_and_reason_and_preserves_raw_payloads() {
+        for (kind, payload, expected) in [
+            (
+                "dismiss_question",
+                serde_json::json!({"question_id":"A"}),
+                "question A",
+            ),
+            (
+                "reopen_question",
+                serde_json::json!({"question_id":"A"}),
+                "question A",
+            ),
+            (
+                "withdraw_question",
+                serde_json::json!({"question_id":"A","reason":" done "}),
+                "question A — done",
+            ),
+            (
+                "ask",
+                serde_json::json!({"prompt":"B?","replaces":"A","reason":" new "}),
+                "B? (replaces A — new)",
+            ),
+        ] {
+            let event = serde_json::json!({
+                "kind": "signal", "type": kind, "payload": payload,
+                "from": if matches!(kind, "ask" | "withdraw_question") { "qa" } else { "human" },
+            });
+            assert_eq!(event_text(&event, false), expected);
+            assert_eq!(event_text(&event, true), payload.to_string());
+        }
+        let status = serde_json::json!({"dismissed_asks":[{"question_id":"ABC","asker":"qa","prompt":"Old?"}]});
+        let lines = render_default(View::MissionShow, &status).join("\n");
+        assert!(lines.contains("DISMISSED QUESTIONS") && lines.contains("ABC"));
+    }
+
+    #[test]
     fn quiet_ids_cover_nested_mission_lists_and_augmented_deletes() {
         assert_eq!(ids(&json!({"mission": {"id": "mission"}})), ["mission"]);
         assert_eq!(ids(&json!([{"id": "a"}, {"session_id": "b"}])), ["a", "b"]);
@@ -1361,16 +1520,72 @@ mod tests {
         assert!(lines.contains("standard (slot)"));
         assert!(lines.contains("inherit (Codex config)"));
 
-        let session = json!({"session_id": "s1", "agent_runtime": "codex", "agent_speed": "fast", "role_id": "role", "project_name": "Research"});
+        let session = json!({"session_id": "s1", "kind": "chat", "runtime": "codex", "speed": "fast", "role_handle": "coder", "project_name": "Research", "status": "running", "lifecycle": "running", "activity": "idle"});
         let rendered = render_session_show(&session);
-        assert!(rendered.contains(&"PROJECT       Research".to_owned()));
-        assert!(rendered.contains(&"SPEED         fast".to_owned()));
-        let inherited = json!({"id": "s2", "mission_id": "mission", "agent_runtime": "codex", "agent_speed": null, "role_id": "role", "project_name": null});
+        assert!(
+            rendered.contains(&"PROJECT  Research".to_owned()),
+            "{rendered:?}"
+        );
+        assert!(
+            rendered.contains(&"SPEED    fast".to_owned()),
+            "{rendered:?}"
+        );
+        assert!(
+            rendered.contains(&"STATUS   running (idle)".to_owned()),
+            "{rendered:?}"
+        );
+        let inherited = json!({"session_id": "s2", "kind": "member", "mission_id": "mission", "handle": "coder", "runtime": "codex", "speed": null, "role_handle": "coder", "project_name": null, "status": "stopped", "lifecycle": "stopped", "activity": null});
         let rendered_inherited = render_session_show(&inherited);
-        assert!(rendered_inherited.contains(&"PROJECT       -".to_owned()));
+        assert!(
+            rendered_inherited.contains(&"PROJECT  -".to_owned()),
+            "{rendered_inherited:?}"
+        );
+        assert!(
+            rendered_inherited.contains(&"HANDLE   coder".to_owned()),
+            "{rendered_inherited:?}"
+        );
+        assert!(
+            rendered_inherited.contains(&"STATUS   stopped".to_owned()),
+            "{rendered_inherited:?}"
+        );
         assert!(rendered_inherited
             .iter()
             .any(|line| line.contains("default (Codex config)")));
+
+        let live_shell = json!({
+            "session_id": "s3",
+            "kind": "shell",
+            "title": "zsh",
+            "runtime": "shell",
+            "command": "/bin/zsh",
+            "status": "running",
+            "lifecycle": "running",
+            "cwd": "/repo",
+            "live_cwd": "/repo/sub",
+            "has_foreground_process": true
+        });
+        let rendered_shell = render_session_show(&live_shell);
+        assert!(rendered_shell
+            .iter()
+            .any(|l| l.starts_with("COMMAND") && l.contains("/bin/zsh")));
+        assert!(rendered_shell
+            .iter()
+            .any(|l| l.starts_with("STATUS") && l.ends_with("running")));
+        assert!(rendered_shell
+            .iter()
+            .any(|l| l.starts_with("LIVE CWD") && l.contains("/repo/sub")));
+        assert!(rendered_shell
+            .iter()
+            .any(|l| l.starts_with("FOREGROUND") && l.contains("true")));
+        for omitted in [
+            "ROLE", "MODEL", "EFFORT", "SPEED", "WAITS", "SOURCE", "OUTCOME", "DETAIL",
+        ] {
+            assert!(
+                !rendered_shell.iter().any(|l| l.starts_with(omitted)),
+                "shell show should omit {omitted}: {rendered_shell:?}"
+            );
+        }
+
         let response = ToolResponse {
             value: session.clone(),
             raw_json: serde_json::to_string(&session).unwrap(),
@@ -1576,27 +1791,38 @@ mod tests {
     }
 
     #[test]
-    fn a_noted_answer_previews_its_choice_in_the_feed() {
+    fn a_noted_answer_shows_choice_and_note_in_plain_and_watch_feeds() {
         let feed = json!({
             "events": [
-                {"event": {"id": "1", "ts": "2026-09-18T10:20:30Z", "kind": "signal", "from": "human", "to": null, "type": "human_response", "payload": {"question_id": "q", "choice": "yes", "note": "Only on Friday"}}}
+                {"next_offset":42, "event": {"id": "1", "ts": "2026-09-18T10:20:30Z", "kind": "signal", "from": "human", "to": null, "type": "respond", "payload": {"question_id": "q", "choice": "yes", "note": "Only on Friday"}}}
             ],
             "skipped": [], "next_offset": 42
         });
         assert_eq!(
             render_default(View::MissionFeed, &feed),
             [
-                "10:20:30  human -> all  human_response  yes",
+                "10:20:30  human -> all  respond  yes — Only on Friday",
                 "next_offset  42",
             ]
         );
+        let mut output = Vec::new();
+        write_feed_events(&feed, false, false, false, &mut output).unwrap();
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .contains("yes — Only on Friday"));
+        let mut output = Vec::new();
+        write_feed_events(&feed, false, true, false, &mut output).unwrap();
+        let row: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(row["payload"]["choice"], "yes");
+        assert_eq!(row["payload"]["note"], "Only on Friday");
+        assert_eq!(row["next_offset"], 42);
     }
 
     #[test]
     fn feed_and_session_views_are_one_line_per_row() {
         let feed = json!({
             "events": [
-                {"event": {"id": "2", "ts": "2026-09-18T10:20:31Z", "kind": "signal", "from": "coder", "to": null, "type": "ask_lead", "payload": {"question": "Ship\nnow?"}}},
+                {"event": {"id": "2", "ts": "2026-09-18T10:20:31Z", "kind": "signal", "from": "coder", "to": null, "type": "ask", "payload": {"question": "Ship\nnow?"}}},
                 {"event": {"id": "1", "ts": "2026-09-18T10:20:30Z", "kind": "message", "from": "human", "to": "coder", "payload": {"text": "go\nnow"}}}
             ],
             "skipped": [], "next_offset": 42
@@ -1605,20 +1831,31 @@ mod tests {
             render_default(View::MissionFeed, &feed),
             [
                 "10:20:30  human -> coder  message  go now",
-                "10:20:31  coder -> all  ask_lead  Ship now?",
+                "10:20:31  coder -> all  ask  Ship now?",
                 "next_offset  42",
             ]
         );
         let sessions = json!([{
-            "session_id": "session-id", "agent_runtime": "codex", "handle": "coder",
-            "title": null, "live_title": "Fix\nCLI", "display_name": "Coder", "status": "running", "activity": "working", "cwd": "/repo",
-            "nested": {"ignored": true}
+            "session_id": "session-id",
+            "status": "running",
+            "activity": "working",
+            "kind": "chat",
+            "title": "Fix\nCLI",
+            "runtime": "codex",
+            "role_handle": "coder",
+            "cwd": "/repo",
+            "project_id": "proj-1",
+            "tab_id": "tab-1",
+            "pane_id": "p1",
+            "mission_id": null,
+            "handle": null,
+            "pinned": false
         }]);
         assert_eq!(
             render_default(View::SessionList, &sessions),
             [
-                "ID          RUNTIME  ROLE   TITLE    STATUS   ACTIVITY  CWD",
-                "session-id  codex    coder  Fix CLI  running  working   /repo",
+                "ID          STATUS   KIND  TITLE    RUNTIME  PROJECT  TAB / MISSION",
+                "session-id  running  chat  Fix CLI  codex    proj-1   tab-1",
             ]
         );
     }
@@ -1641,7 +1878,7 @@ mod tests {
                 [line.clone(), "next_offset  42".into()]
             );
             let mut output = Vec::new();
-            write_feed_events(&feed, false, false, &mut output).unwrap();
+            write_feed_events(&feed, false, false, false, &mut output).unwrap();
             assert_eq!(String::from_utf8(output).unwrap(), format!("{line}\n"));
         }
     }
@@ -1653,12 +1890,12 @@ mod tests {
             {"kind":"message","id":"1","payload":{"text":"","attachments":[file]}},
             {"kind":"message","id":"2","payload":{"text":"Screens","attachments":[file,file]}}
         ]});
-        let lines = feed_event_lines(&feed);
+        let lines = feed_event_lines(&feed, false);
         assert!(lines[0].ends_with("message  [1 attachment]"));
         assert!(lines[1].ends_with("message  Screens [2 attachments]"));
         assert!(!lines.join("").contains("report.log"));
         let mut output = Vec::new();
-        write_feed_events(&feed, true, false, &mut output).unwrap();
+        write_feed_events(&feed, false, true, false, &mut output).unwrap();
         let line = output.split(|b| *b == b'\n').next().unwrap();
         let parsed: Value = serde_json::from_slice(line).unwrap();
         assert_eq!(parsed["payload"]["attachments"][0], file);
@@ -1668,13 +1905,13 @@ mod tests {
     fn follow_json_lines_carry_their_own_resume_offset() {
         let feed = json!({
             "events": [
-                {"next_offset": 20, "event": {"id": "2", "ts": "2026-09-18T10:20:31Z", "kind": "signal", "from": "coder", "type": "ask_lead", "payload": {}}},
+                {"next_offset": 20, "event": {"id": "2", "ts": "2026-09-18T10:20:31Z", "kind": "signal", "from": "coder", "type": "ask", "payload": {}}},
                 {"next_offset": 10, "event": {"id": "1", "ts": "2026-09-18T10:20:30Z", "kind": "message", "from": "human", "payload": {"text": "go"}}}
             ],
             "next_offset": 20
         });
         let mut writer = FlushTrackingWriter::default();
-        write_feed_events(&feed, true, false, &mut writer).unwrap();
+        write_feed_events(&feed, false, true, false, &mut writer).unwrap();
         assert_eq!(writer.flushes, 2);
         let lines = String::from_utf8(writer.bytes).unwrap();
         let parsed = lines
@@ -1781,14 +2018,14 @@ mod tests {
                 "handle": null
             }
         ]);
-        let table_lines = render_default(View::FilteredSessionList, &rows);
+        let table_lines = render_default(View::SessionList, &rows);
         assert_eq!(
             table_lines,
             vec![
-                "ID       STATUS   KIND    TITLE       PROJECT  TAB / MISSION",
-                "01CHAT   running  chat    Fix parser  proj-1   tab-1",
-                "01MEM    running  member  reviewer    proj-1   m-1",
-                "01SHELL  running  shell   zsh         -        m-1",
+                "ID       STATUS   KIND    TITLE       RUNTIME      PROJECT  TAB / MISSION",
+                "01CHAT   running  chat    Fix parser  codex        proj-1   tab-1",
+                "01MEM    running  member  reviewer    claude-code  proj-1   m-1",
+                "01SHELL  running  shell   zsh         shell        -        m-1",
             ]
         );
         let list_response = ToolResponse {
@@ -1796,10 +2033,10 @@ mod tests {
             value: rows,
         };
         assert_eq!(
-            machine_lines(&list_response, false, true, View::FilteredSessionList).unwrap(),
+            machine_lines(&list_response, false, true, View::SessionList).unwrap(),
             vec!["01CHAT", "01MEM", "01SHELL"]
         );
-        assert!(render_default(View::FilteredSessionList, &json!([])).is_empty());
+        assert!(render_default(View::SessionList, &json!([])).is_empty());
 
         // Plain capture writes raw bytes directly with no added newline.
         let cap_val = json!({
@@ -1890,7 +2127,7 @@ mod tests {
         for (json_mode, view) in [
             (false, View::SessionCapture),
             (true, View::SessionCapture),
-            (false, View::FilteredSessionList),
+            (false, View::SessionList),
         ] {
             let payload = if matches!(view, View::SessionCapture) {
                 &cap_resp
@@ -2085,5 +2322,19 @@ mod role_change_tests {
                 "bytes_written": 12
             })
         );
+    }
+    #[test]
+    fn mission_show_and_wait_only_print_nonblank_goals() {
+        for goal in [None, Some(" \n "), Some("one\ntwo")] {
+            let lines = render_mission_show(&serde_json::json!({"mission":{"goal_override":goal}}));
+            assert_eq!(
+                lines.join("\n").contains("\nGOAL\none\ntwo"),
+                goal == Some("one\ntwo")
+            );
+            assert_eq!(
+                lines.iter().any(|line| line == "GOAL"),
+                goal == Some("one\ntwo")
+            );
+        }
     }
 }

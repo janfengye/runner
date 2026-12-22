@@ -471,6 +471,8 @@ pub struct StatusPush {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
     pub entries: Vec<FeedEntry>,
     pub before: Option<String>,
 }
@@ -497,6 +499,16 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+pub use crate::model::QuestionOutcome;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QuestionUpdateStatus {
+    Dismissed,
+    Reopened,
+    Withdrawn,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FeedContent {
@@ -509,8 +521,26 @@ pub enum FeedContent {
         question: String,
         prompt: String,
         choices: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<QuestionOutcome>,
+    },
+    QuestionUpdate {
+        question: String,
+        status: QuestionUpdateStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asker: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
     },
     Answer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
         question: String,
         text: String,
     },

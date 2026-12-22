@@ -366,8 +366,8 @@ impl Fixture {
         log.append(EventDraft::signal(
             Some(&self.crew),
             &mission.id,
-            "router",
-            SignalType::new("human_question"),
+            "worker",
+            runner_core::SignalKind::Ask,
             serde_json::json!({"prompt": "Ship?"}),
         ))
         .unwrap();
@@ -447,7 +447,7 @@ impl Fixture {
             .iter()
             .filter(|entry| {
                 entry.event.signal_type.as_ref().map(SignalType::as_str)
-                    == Some(crate::router::SESSION_INTERRUPTED)
+                    == Some(runner_core::SignalKind::SessionInterrupted.as_str())
             })
             .count()
     }
@@ -940,6 +940,71 @@ fn working_again_drops_a_queued_settlement_even_before_the_chat_can_receive_it()
     f.activity(&mission, SessionActivityState::Busy);
     f.at(32);
     assert!(f.pending("chat").is_empty());
+}
+
+#[test]
+fn dismissed_questions_drop_linked_reports_and_reopen_restores_attention() {
+    let f = Fixture::new();
+    let mission = f.mission(Some("chat"), false);
+    f.activity(&mission, SessionActivityState::Busy);
+    f.at(0);
+    f.ask(&mission);
+    f.at(1);
+    let snapshot = || crate::ops::mission::feed::mission_status(&f.core, &mission.id).unwrap();
+    let id = snapshot().pending_asks[0].question_id.clone();
+    for (time, kind, dismissed) in [
+        (2, "dismiss_question", true),
+        (3, "reopen_question", false),
+        (4, "dismiss_question", true),
+    ] {
+        assert_eq!(f.pending("chat").len(), usize::from(dismissed));
+        crate::daemon::block_on(crate::ops::mission::mission_signal_impl(
+            &f.core,
+            runner_core::protocol::PostSignalInput {
+                mission_id: mission.id.clone(),
+                from: None,
+                signal_type: kind.into(),
+                payload: serde_json::json!({"question_id":id}),
+            },
+        ))
+        .unwrap();
+        let status = snapshot();
+        if dismissed {
+            assert_eq!(status.phase, Some(MissionPhase::Working));
+            let source = LineSource {
+                core: &f.core,
+                phases: HashMap::from([(mission.id.clone(), MissionPhase::NeedsYou)]),
+            };
+            assert_eq!(
+                source.line("chat", &mission.id, ReportKind::State),
+                Line::Drop(DropReason::StateChanged(MissionPhase::Working))
+            );
+            assert!(matches!(
+                source.line("chat", &mission.id, ReportKind::Linked),
+                Line::Send(line) if line.contains("is working")
+            ));
+        } else {
+            assert_eq!(status.phase, Some(MissionPhase::NeedsYou));
+        }
+        f.at(time);
+        assert_eq!(status.pending_ask_count, usize::from(!dismissed));
+        assert_eq!(status.dismissed_asks.len(), usize::from(dismissed));
+        let list = if dismissed {
+            &status.dismissed_asks
+        } else {
+            &status.pending_asks
+        };
+        assert_eq!(list[0].question_id, id);
+        assert_eq!(
+            f.core.reports.phase(&mission.id),
+            Some(if dismissed {
+                MissionPhase::Working
+            } else {
+                MissionPhase::NeedsYou
+            })
+        );
+        assert_eq!(f.pending("chat").len(), usize::from(!dismissed));
+    }
 }
 
 #[test]
@@ -1505,7 +1570,6 @@ impl DeliveryHarness {
             mission.crew_id.clone(),
             "Crew".into(),
             &roster,
-            vec![],
             None,
             Arc::new(f.log(mission)),
             Arc::clone(&injector) as Arc<dyn crate::router::StdinInjector>,

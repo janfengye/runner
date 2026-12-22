@@ -42,7 +42,7 @@ impl SessionManager {
     ///     `RUNNER_CREW_ID` env vars. The bundled `runner` CLI is also
     ///     deliberately NOT on PATH for direct chats: direct sessions
     ///     have no event log or crew/mission identity for the local
-    ///     `runner msg`, `runner signal`, and `runner ask` paths. Direct
+    ///     `runner msg`, and `runner ask` paths. Direct
     ///     chats are off-bus.
     ///   - `cwd` lives on the session row directly, since there's no
     ///     mission to inherit it from.
@@ -525,17 +525,14 @@ impl SessionManager {
         };
 
         self.start_runtime_capture(
-            &role,
+            &role.runtime,
             &session_id,
             None,
-            resolved_cwd.clone(),
-            plan.assigned_key.clone(),
             app_data_dir,
             &started_at,
             output.stop_flag(),
             &pool,
             &events,
-            wsl_target,
         );
         let pending_first_turn = self.build_pending_first_turn(
             &role,

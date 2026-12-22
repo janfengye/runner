@@ -118,7 +118,7 @@ Codex、Claude Code、Grok Build（macOS 和 Linux）、pi 与 OpenCode v2 的�
 ## 平台与恢复说明
 
 - Runner 提供 macOS（Apple Silicon 与 Intel）与 Windows x64 构建。上文 Linux 引用描述的是运行时适配器行为，不表示 Runner 的 Linux 构建能力；Linux 测试版安装与验证范围见[安装 Runner](../getting-started/install.md)。
-- Windows 智能体默认原生运行，无需 WSL。Claude Code 和 pi 的 bash 工具需要 Git for Windows。npm 安装的智能体需要 Node.js；Copilot 的 npm 安装需要 Node.js 22。PowerShell 7 可选。在 Windows 上，**Codex**、**Claude Code**、**Antigravity CLI** 与 **pi** 还可在 **设置 → 智能体** 中按智能体切换至默认 **WSL2** 发行版（或在 CLI 中使用 `runner chat start --target <native|wsl>`、`runner mission add-role --target <native|wsl>` 按次覆盖）。WSL2 会话使用 Linux 发行版的登录 `PATH`、凭据、钩子与 OSC 7501 状态，并对 `\\wsl.localhost\<distro>\…` 项目在发行版内执行 Git；处于 WSL2 模式时，Windows 本地路径覆盖与自动更新不适用。
+- Windows 智能体默认原生运行，无需 WSL。Claude Code 和 pi 的 bash 工具需要 Git for Windows。npm 安装的智能体需要 Node.js；Copilot 的 npm 安装需要 Node.js 22。PowerShell 7 可选。在 Windows 上，**Codex**、**Claude Code**、**Antigravity CLI** 与 **pi** 还可在 **设置 → 智能体** 中按智能体切换至默认 **WSL2** 发行版（或在 CLI 中使用 `runner session start --target <native|wsl>`、`runner mission add-role --target <native|wsl>` 按次覆盖）。WSL2 会话使用 Linux 发行版的登录 `PATH`、凭据、钩子与 OSC 7501 状态，并对 `\\wsl.localhost\<distro>\…` 项目在发行版内执行 Git；处于 WSL2 模式时，Windows 本地路径覆盖与自动更新不适用。
 - Antigravity CLI 与 pi 有 Windows 实现路径，但没有完成原生 Windows 冒烟检查。Cursor、Grok、OpenCode v2、TRAE CLI 2.0 和 oh-my-pi 也存在 Windows 验证缺口。
 - Grok 聊天、任务与停止/恢复已在 macOS 检查；完整应用重启持久化仍未验证。在已加载 Grok 仪表盘切换对话，会在下次提示时更新恢复标识，而非空闲时切换就更新。
 - 恢复标识用于识别运行时对话，运行时仍须保有该历史。工作中/空闲与需要输入标记依赖运行时报告，不能证明任务完成。
@@ -127,11 +127,11 @@ Codex、Claude Code、Grok Build（macOS 和 Linux）、pi 与 OpenCode v2 的�
 
 ## 最低版本与智能体更新
 
-Codex 需要 **0.164.0 或更新版本**、Claude Code 需要 **2.1.295 或更新版本**、Antigravity CLI 需要 **1.5.8 或更新版本**、pi 需要 **1.1.0 或更新版本**、Grok 需要 **1.0.89 或更新版本**、OpenCode v2 需要 **2.1.0 或更新版本**、TRAE CLI 2.0 需要 **0.217.0 或更新版本**、oh-my-pi 需要 **19.4.11 或更新版本**以提供原生 OSC 7501 程序状态（及 Antigravity CLI 的 Unix 用量探测），并在适用运行时配合 Runner 的会话标识钩子。启动器只在过旧智能体的智能体行标记 **需要更新（Update needed）**；角色行不显示更新标签或操作。提示说明启动该智能体或使用它的角色时，会先更新对应 CLI（`codex update`、`claude update`、`agy update`、`pi update`、`grok update`、`traecli update`，或针对 OpenCode 2.0.x 的 `opencode upgrade`），窗格显示等待卡片；更新成功后聊天自动启动。恢复或分叉被拒绝时也提供同样的恢复方式；没有应用内更新器的运行时（例如基础支持的 oh-my-pi）在低于最低版本时会保留在 **未安装（Not installed）** 列表并提供 **打开设置（Open Settings）**。无法确定版本时，Runner 仍允许尝试启动。
+Codex 需要 **0.164.0 或更新版本**、Claude Code 需要 **2.1.295 或更新版本**、Antigravity CLI 需要 **1.5.28 或更新版本**（在 1.5.8+ 的 OSC 7501 程序状态之外，还用于实时 `--settings` 聊天标题钩子投递）、pi 需要 **1.1.0 或更新版本**、Grok 需要 **1.0.89 或更新版本**、OpenCode v2 需要 **2.1.0 或更新版本**、TRAE CLI 2.0 需要 **0.217.0 或更新版本**、oh-my-pi 需要 **19.4.11 或更新版本**以提供原生 OSC 7501 程序状态，并在适用运行时配合 Runner 的会话标识钩子。启动器只在过旧智能体的智能体行标记 **需要更新（Update needed）**；角色行不显示更新标签或操作。提示说明启动该智能体或使用它的角色时，会先更新对应 CLI（`codex update`、`claude update`、`agy update`、`pi update`、`grok update`、`traecli update`，或针对 OpenCode 2.0.x 的 `opencode upgrade`），窗格显示等待卡片；更新成功后聊天自动启动。恢复或分叉被拒绝时也提供同样的恢复方式；没有应用内更新器的运行时（例如基础支持的 oh-my-pi）在低于最低版本时会保留在 **未安装（Not installed）** 列表并提供 **打开设置（Open Settings）**。无法确定版本时，Runner 仍允许尝试启动。
 
 当 `PATH` 中仅检测到 OpenCode v1（`0.15.x` 或 `1.x`，缺少 `--standalone`）时，Runner 仍会在 **设置 → 智能体** 中将 **OpenCode v2** 保留在 **未安装（Not installed）** 列表，说明检测到的版本并从启动器的已安装智能体中隐藏。低于 2.0.0 的显式 OpenCode 可执行文件覆盖会被拒绝；因为从 v1 升级到 v2 需要安装 OpenCode v2，被拒绝的 v1 启动或恢复会提供 **打开设置（Open Settings）** 而非更新任务。
 
-在 macOS 和 Linux 上，Antigravity CLI 用量检查同样需要已识别的 **1.5.8 或更新版本**，以确保 Runner 在读取 `/usage` 前可通过非交互方式检查登录状态，避免触发浏览器登录；无法识别版本的构建仍允许尝试启动聊天与任务，但用量会跳过检查并保持不可用。在 Windows 上，Runner 会直接读取 Antigravity 已保存的登录凭据并通过 HTTPS 查询配额接口，不会启动 `agy`。
+在 macOS 和 Linux 上，Antigravity CLI 用量检查独立需要已识别的 **1.5.8 或更新版本**，以确保 Runner 在读取 `/usage` 前可通过非交互方式检查登录状态，避免触发浏览器登录；无法识别版本的构建仍允许尝试启动聊天与任务，但用量会跳过检查并保持不可用。在 Windows 上，Runner 会直接读取 Antigravity 已保存的登录凭据并通过 HTTPS 查询配额接口，不会启动 `agy`。
 
 受支持的智能体有新版本时（npm 打包的 CLI 来自 npm，`agy` 与 `traecli` 来自官方 HTTPS 发布清单），只有智能体行显示已安装版本、可用版本与 **更新（Update）**，角色行保持原样。你仍可使用受支持的已安装版本启动聊天。左侧边栏设置齿轮上的圆点打开 **设置 → 智能体**，覆盖所有已启用且提供更新命令的智能体，包括没有用量仪表的智能体。在 Windows 上，即使 Runner 在会话和探测期间禁用了 `agy` 的后台自动更新，**更新（Update）** 仍会显式运行 `agy update`。
 

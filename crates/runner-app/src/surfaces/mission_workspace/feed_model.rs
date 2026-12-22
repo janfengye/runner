@@ -1,14 +1,30 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::Duration;
-use runner_core::protocol::model::{Event, EventKind, SignalType};
+use runner_core::model::{
+    format_respond_text, Event, EventKind, QuestionOutcome, Questions, SignalKind,
+};
+#[cfg(test)]
+use runner_core::SignalType;
 
 #[derive(Clone, Debug)]
 pub(crate) enum FeedBlock {
     Divider(Event),
-    MessageGroup { author: String, events: Vec<Event> },
+    MessageGroup {
+        author: String,
+        events: Vec<Event>,
+    },
     Signal(Event),
-    AskCard(Event),
+    AskCard {
+        event: Event,
+        question_id: String,
+        outcome: Option<QuestionOutcome>,
+    },
+    Goal {
+        id: String,
+        ts: runner_core::Timestamp,
+        text: String,
+    },
     PendingAsk(crate::surfaces::front_page::model::MissionQuestionDisplay),
 }
 
@@ -17,50 +33,43 @@ impl FeedBlock {
         match self {
             Self::PendingAsk(question) => &question.id,
             Self::MessageGroup { events, .. } => &events[0].id,
-            Self::Divider(event) | Self::Signal(event) | Self::AskCard(event) => &event.id,
+            Self::Divider(event) | Self::Signal(event) | Self::AskCard { event, .. } => &event.id,
+            Self::Goal { id, .. } => id,
         }
     }
 }
 
 pub(crate) struct AskProjection {
     pub(crate) askers_by_question: HashMap<String, String>,
-    pub(crate) resolved_asks: HashMap<String, String>,
+    pub(crate) resolved_asks: HashMap<String, QuestionOutcome>,
 }
 
-pub(crate) fn project_asks(events: &[Event]) -> AskProjection {
-    let mut ask_human_askers = HashMap::new();
+pub(crate) fn project_asks(blocks: &[FeedBlock]) -> AskProjection {
     let mut askers_by_question = HashMap::new();
     let mut resolved_asks = HashMap::new();
-    for event in events {
-        if event.kind != EventKind::Signal {
-            continue;
-        }
-        match event.signal_type.as_ref().map(SignalType::as_str) {
-            Some("ask_human") => {
-                ask_human_askers.insert(event.id.clone(), event.from.clone());
-            }
-            Some("human_question") => {
-                let triggered_by = event
-                    .payload
-                    .get("triggered_by")
-                    .and_then(serde_json::Value::as_str);
-                if let Some(asker) = triggered_by.and_then(|id| ask_human_askers.remove(id)) {
-                    askers_by_question.insert(event.id.clone(), asker);
+    for block in blocks {
+        match block {
+            FeedBlock::AskCard {
+                event,
+                question_id,
+                outcome,
+            } => {
+                if event.from != "router" {
+                    askers_by_question.insert(question_id.clone(), event.from.clone());
+                }
+                if let Some(outcome) = outcome {
+                    resolved_asks.insert(question_id.clone(), outcome.clone());
                 }
             }
-            Some("human_response") => {
-                if let Some(question_id) = event
-                    .payload
-                    .get("question_id")
-                    .and_then(serde_json::Value::as_str)
-                {
-                    let choice = event
-                        .payload
-                        .get("choice")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
-                    resolved_asks.insert(question_id.to_owned(), choice);
+            FeedBlock::MessageGroup { events, .. } => {
+                for event in events {
+                    if event.signal_kind() == Some(SignalKind::Respond) && event.from == "human" {
+                        if let Some(id) = event.payload["question_id"].as_str() {
+                            resolved_asks
+                                .entry(id.to_owned())
+                                .or_insert_with(|| answer_outcome(event));
+                        }
+                    }
                 }
             }
             _ => {}
@@ -72,47 +81,19 @@ pub(crate) fn project_asks(events: &[Event]) -> AskProjection {
     }
 }
 
-fn is_hidden_system_signal(event: &Event) -> bool {
-    event.kind == EventKind::Signal
-        && matches!(
-            event.signal_type.as_ref().map(SignalType::as_str),
-            Some("inbox_read" | "session_status" | "runner_status" | "ask_human")
-        )
-}
-
 fn is_message_like(event: &Event) -> bool {
     event.kind == EventKind::Message
-        || (event.kind == EventKind::Signal
-            && matches!(
-                event.signal_type.as_ref().map(SignalType::as_str),
-                Some("human_said" | "human_response" | "mission_goal")
-            ))
-}
-
-fn is_mission_goal(event: &Event) -> bool {
-    event.kind == EventKind::Signal
-        && event.signal_type.as_ref().map(SignalType::as_str) == Some("mission_goal")
+        || (event.signal_kind() == Some(SignalKind::Respond) && event.from == "human")
 }
 
 fn grouping_route(event: &Event) -> String {
     if event.kind == EventKind::Message {
-        return format!("target:{}", event.recipients().join(","));
-    }
-    match event.signal_type.as_ref().map(SignalType::as_str) {
-        Some("human_said") => {
-            serde_json::from_value::<runner_core::Recipients>(event.payload["target"].clone())
-                .map(|recipients| format!("target:{}", recipients.as_slice().join(",")))
-                .unwrap_or_else(|_| format!("target:{}", event.payload["target"]))
-        }
-        Some("human_response") => format!(
+        format!("target:{}", event.recipients().join(","))
+    } else {
+        format!(
             "question:{}",
-            event
-                .payload
-                .get("question_id")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-        ),
-        _ => String::new(),
+            event.payload["question_id"].as_str().unwrap_or_default()
+        )
     }
 }
 
@@ -121,10 +102,7 @@ fn can_join_group(author: &str, grouped: &[Event], event: &Event) -> bool {
         return false;
     }
     let first = &grouped[0];
-    if is_mission_goal(first)
-        || is_mission_goal(event)
-        || grouping_route(first) != grouping_route(event)
-    {
+    if grouping_route(first) != grouping_route(event) {
         return false;
     }
     let gap = event.ts.signed_duration_since(
@@ -136,29 +114,159 @@ fn can_join_group(author: &str, grouped: &[Event], event: &Event) -> bool {
     gap >= Duration::zero() && gap <= Duration::minutes(5)
 }
 
-pub(crate) fn group_feed_blocks(events: &[Event]) -> Vec<FeedBlock> {
+fn answer_outcome(event: &Event) -> QuestionOutcome {
+    QuestionOutcome::Answered {
+        choice: event.payload["choice"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        note: event.payload["note"].as_str().map(str::to_owned),
+    }
+}
+
+pub(crate) fn group_feed_blocks(
+    events: &[Event],
+    roster: impl IntoIterator<Item = String>,
+    remote_generic: Option<&HashSet<String>>,
+    goal: Option<&str>,
+) -> Vec<FeedBlock> {
     let mut blocks = Vec::new();
-    let relayed: std::collections::HashSet<_> = events
-        .iter()
-        .filter(|event| event.kind == EventKind::Message)
-        .filter_map(|event| event.payload["source_event"].as_str())
-        .collect();
+    let mut local = remote_generic
+        .is_none()
+        .then(|| Questions::at_start(events, roster));
+    let mut cards = HashMap::<&str, usize>::new();
+    let mut partial = HashMap::new();
     for event in events {
-        if event.kind == EventKind::Signal
-            && event.signal_type.as_ref().map(SignalType::as_str) == Some("human_said")
-            && relayed.contains(event.id.as_str())
-        {
+        let kind = event.signal_kind();
+        if remote_generic.is_some_and(|ids| ids.contains(&event.id)) {
+            blocks.push(FeedBlock::Signal(event.clone()));
+            continue;
+        }
+        if let Some(questions) = &mut local {
+            let accepted = questions.apply(event).is_some();
+            if kind.is_some_and(SignalKind::is_question) {
+                if !accepted {
+                    blocks.push(FeedBlock::Signal(event.clone()));
+                } else if kind == Some(SignalKind::Ask) {
+                    blocks.push(FeedBlock::AskCard {
+                        event: event.clone(),
+                        question_id: event.id.clone(),
+                        outcome: None,
+                    });
+                }
+                continue;
+            }
+        } else if let Some(kind) = kind.filter(|k| k.is_question()) {
+            let Some(id) = event.payload["question_id"].as_str() else {
+                blocks.push(FeedBlock::Signal(event.clone()));
+                continue;
+            };
+            let reason = || {
+                event.payload["reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            if kind == SignalKind::Ask {
+                if let Some(old) = event.payload["replaces"]
+                    .as_str()
+                    .and_then(|id| cards.get(id))
+                {
+                    if let FeedBlock::AskCard { outcome, .. } = &mut blocks[*old] {
+                        *outcome = Some(QuestionOutcome::Replaced {
+                            replacement: id.into(),
+                            reason: reason(),
+                        });
+                    }
+                }
+                cards.insert(id, blocks.len());
+                blocks.push(FeedBlock::AskCard {
+                    event: event.clone(),
+                    question_id: id.into(),
+                    outcome: serde_json::from_value(event.payload["outcome"].clone()).ok(),
+                });
+                continue;
+            }
+            let next = match kind {
+                SignalKind::Respond if event.from == "human" => Some(answer_outcome(event)),
+                SignalKind::DismissQuestion if event.from == "human" => {
+                    Some(QuestionOutcome::Dismissed)
+                }
+                SignalKind::ReopenQuestion if event.from == "human" => None,
+                SignalKind::WithdrawQuestion => {
+                    Some(QuestionOutcome::Withdrawn { reason: reason() })
+                }
+                _ => {
+                    blocks.push(FeedBlock::Signal(event.clone()));
+                    continue;
+                }
+            };
+            if let Some(FeedBlock::AskCard { outcome, .. }) = cards.get(id).map(|i| &mut blocks[*i])
+            {
+                *outcome = next;
+            } else {
+                partial.remove(id);
+                if kind == SignalKind::Respond {
+                    append_feed_block(&mut blocks, event);
+                } else if next.is_some() {
+                    let mut row = event.clone();
+                    row.from = event.payload["asker"].as_str().unwrap_or("?").to_owned();
+                    partial.insert(id, blocks.len());
+                    blocks.push(FeedBlock::AskCard {
+                        event: row,
+                        question_id: id.into(),
+                        outcome: next,
+                    });
+                }
+            }
             continue;
         }
         append_feed_block(&mut blocks, event);
+        if event.signal_kind() == Some(SignalKind::MissionStart) {
+            if let Some(text) = goal.filter(|goal| !goal.trim().is_empty()) {
+                blocks.push(FeedBlock::Goal {
+                    id: format!("{}:goal", event.id),
+                    ts: event.ts,
+                    text: text.to_owned(),
+                });
+            }
+        }
+    }
+    if let Some(mut local) = local {
+        for block in &mut blocks {
+            if let FeedBlock::AskCard {
+                outcome,
+                question_id,
+                ..
+            } = block
+            {
+                *outcome = local.by_id.remove(question_id).and_then(|q| q.outcome);
+            }
+        }
+    } else {
+        let mut index = 0;
+        blocks.retain(|block| {
+            let keep = match block {
+                FeedBlock::AskCard {
+                    question_id, event, ..
+                } if event.signal_kind() != Some(SignalKind::Ask) => {
+                    !cards.contains_key(question_id.as_str())
+                        && partial.get(question_id.as_str()) == Some(&index)
+                }
+                _ => true,
+            };
+            index += 1;
+            keep
+        });
     }
     blocks
 }
 
-/// Returns the first changed block for a tail append without a relay to earlier content.
 pub(crate) fn append_feed_block(blocks: &mut Vec<FeedBlock>, event: &Event) -> Option<usize> {
-    if is_hidden_system_signal(event)
-        || (event.kind == EventKind::Message && event.payload.get("question_id").is_some())
+    if matches!(
+        event.signal_kind(),
+        Some(SignalKind::InboxRead | SignalKind::SessionStatus)
+    ) || (event.kind == EventKind::Message && event.payload.get("question_id").is_some())
     {
         return None;
     }
@@ -176,36 +284,32 @@ pub(crate) fn append_feed_block(blocks: &mut Vec<FeedBlock>, event: &Event) -> O
         });
         return Some(blocks.len() - 1);
     }
-    match event.signal_type.as_ref().map(SignalType::as_str) {
+    match event.signal_kind() {
         Some(
-            "mission_start" | "mission_stopped" | "mission_reopened" | "role_joined"
-            | "role_removed",
+            SignalKind::MissionStart
+            | SignalKind::MissionStopped
+            | SignalKind::MissionReopened
+            | SignalKind::RoleJoined
+            | SignalKind::RoleRemoved,
         ) => blocks.push(FeedBlock::Divider(event.clone())),
-        Some("human_question") => blocks.push(FeedBlock::AskCard(event.clone())),
         _ => blocks.push(FeedBlock::Signal(event.clone())),
     }
     Some(blocks.len() - 1)
 }
 
 pub(crate) fn is_human_authored(event: &Event) -> bool {
-    (event.kind == EventKind::Message && event.from == "human")
-        || (event.kind == EventKind::Signal
-            && matches!(
-                event.signal_type.as_ref().map(SignalType::as_str),
-                Some("human_said" | "human_response")
-            ))
+    event.from == "human" && is_message_like(event)
 }
 
 pub(crate) fn message_text(event: &Event) -> String {
-    let key = if event.signal_type.as_ref().map(SignalType::as_str) == Some("human_response") {
-        "choice"
-    } else {
-        "text"
-    };
-    event
-        .payload
-        .get(key)
-        .and_then(serde_json::Value::as_str)
+    if event.signal_kind() == Some(SignalKind::Respond) && event.from == "human" {
+        return format_respond_text(
+            event.payload["choice"].as_str().unwrap_or_default(),
+            event.payload["note"].as_str(),
+        );
+    }
+    event.payload["text"]
+        .as_str()
         .unwrap_or_default()
         .to_owned()
 }
@@ -217,28 +321,21 @@ pub(crate) fn message_target(
     if event.kind == EventKind::Message {
         return (!event.recipients().is_empty()).then(|| event.recipients().join(", @"));
     }
-    match event.signal_type.as_ref().map(SignalType::as_str) {
-        Some("human_said") | Some("mission_goal") => {
-            let recipients: runner_core::Recipients =
-                serde_json::from_value(event.payload["target"].clone()).ok()?;
-            (!recipients.is_empty()).then(|| recipients.as_slice().join(", @"))
-        }
-        Some("human_response") => Some(
-            event
-                .payload
-                .get("question_id")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|id| askers_by_question.get(id))
-                .cloned()
-                .unwrap_or_else(|| "?".into()),
-        ),
-        _ => None,
+    if event.signal_kind() == Some(SignalKind::Respond) && event.from == "human" {
+        return askers_by_question
+            .get(event.payload["question_id"].as_str()?)
+            .cloned();
     }
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn group_feed_blocks(events: &[Event]) -> Vec<FeedBlock> {
+        super::group_feed_blocks(events, ["lead".into()], None, None)
+    }
 
     fn event(id: &str, seconds: i64, from: &str, kind: EventKind, signal: Option<&str>) -> Event {
         Event {
@@ -276,14 +373,7 @@ mod tests {
             event("signal", 301, "coder", EventKind::Signal, Some("ask_lead")),
             event("c", 302, "coder", EventKind::Message, None),
             event("goal", 303, "lead", EventKind::Signal, Some("mission_goal")),
-            event("ask", 304, "lead", EventKind::Signal, Some("ask_human")),
-            event(
-                "question",
-                305,
-                "human",
-                EventKind::Signal,
-                Some("human_question"),
-            ),
+            event("ask", 304, "lead", EventKind::Signal, Some("ask")),
         ];
         let blocks = group_feed_blocks(&events);
         assert_eq!(blocks.len(), 6);
@@ -294,8 +384,8 @@ mod tests {
         ));
         assert!(matches!(blocks[2], FeedBlock::Signal(_)));
         assert!(matches!(blocks[3], FeedBlock::MessageGroup { .. }));
-        assert!(matches!(blocks[4], FeedBlock::MessageGroup { .. }));
-        assert!(matches!(blocks[5], FeedBlock::AskCard(_)));
+        assert!(matches!(blocks[4], FeedBlock::Signal(_)));
+        assert!(matches!(blocks[5], FeedBlock::AskCard { .. }));
     }
 
     #[test]
@@ -327,40 +417,13 @@ mod tests {
     }
 
     #[test]
-    fn several_recipients_render_in_messages_and_legacy_person_signals() {
+    fn several_recipients_render_in_messages() {
         let mut message = event("a", 0, "coder", EventKind::Message, None);
         message.to = runner_core::Recipients::new(vec!["reviewer".into(), "qa".into()]);
         assert_eq!(
             message_target(&message, &HashMap::new()).as_deref(),
             Some("reviewer, @qa")
         );
-        let mut person = event("b", 0, "human", EventKind::Signal, Some("human_said"));
-        person.payload["target"] = serde_json::json!(["reviewer", "qa"]);
-        assert_eq!(
-            message_target(&person, &HashMap::new()).as_deref(),
-            Some("reviewer, @qa")
-        );
-    }
-
-    #[test]
-    fn unconverted_human_said_groups_with_messages_to_the_same_recipients() {
-        for target in [
-            serde_json::json!(null),
-            serde_json::json!("coder"),
-            serde_json::json!(["coder", "reviewer"]),
-        ] {
-            let mut signal = event("signal", 0, "human", EventKind::Signal, Some("human_said"));
-            signal.payload["target"] = target.clone();
-            let mut message = event("message", 1, "human", EventKind::Message, None);
-            message.to = serde_json::from_value(target).unwrap();
-            let blocks = group_feed_blocks(&[signal, message]);
-            assert_eq!(blocks.len(), 1);
-            assert!(matches!(
-                &blocks[0],
-                FeedBlock::MessageGroup { author, events }
-                    if author == "human" && events.iter().map(|event| event.id.as_str()).collect::<Vec<_>>() == ["signal", "message"]
-            ));
-        }
     }
 
     #[test]
@@ -392,59 +455,80 @@ mod answer_delivery_tests {
         }
     }
     #[test]
-    fn answer_messages_hide_behind_the_existing_card_and_legacy_signals_still_render() {
-        let question = envelope(
-            EventDraft::signal(
-                None,
-                "m",
-                "router",
-                SignalType::new("human_question"),
-                serde_json::json!({"prompt":"continue?"}),
-            ),
-            "q",
+    fn local_asks_use_log_membership_and_event_ids_and_first_human_answer_wins() {
+        let signal = |id, from: &str, ty: &str, payload| {
+            envelope(EventDraft::signal(None, "m", from, ty, payload), id)
+        };
+        let ask = |id, from| {
+            signal(
+                id,
+                from,
+                "ask",
+                serde_json::json!({"prompt":"continue?", "question_id":"fake"}),
+            )
+        };
+        let answer = |id, from, choice: &str| {
+            signal(
+                id,
+                from,
+                "respond",
+                serde_json::json!({"question_id":"q","choice":choice,"note":" Friday "}),
+            )
+        };
+        let mut copy = envelope(
+            EventDraft::message(None, "m", "human", None, "answer"),
+            "copy",
         );
-        let response = envelope(
-            EventDraft::signal(
-                None,
-                "m",
+        copy.payload["question_id"] = "q".into();
+        let events = [
+            ask("early", "worker"),
+            signal(
+                "join",
                 "human",
-                SignalType::new("human_response"),
-                serde_json::json!({"question_id":"q","choice":"yes"}),
+                "role_joined",
+                serde_json::json!({"handle":"worker"}),
             ),
-            "r",
-        );
-        let mut answer = envelope(
-            EventDraft::message(
-                None,
-                "m",
+            ask("q", "worker"),
+            signal(
+                "remove",
                 "human",
-                Some("worker".into()),
-                "Answer to continue: yes",
+                "role_removed",
+                serde_json::json!({"handle":"worker"}),
             ),
-            "a",
+            ask("late", "worker"),
+            ask("reserved", "router"),
+            ask("unknown", "other"),
+            answer("fake", "worker", "no"),
+            answer("response", "human", "yes"),
+            copy,
+            answer("duplicate", "human", "no"),
+        ];
+        let blocks = group_feed_blocks(&events, ["router".into()], None, None);
+        assert!(matches!(&blocks[2],FeedBlock::AskCard {question_id,..} if question_id=="q"));
+        for index in [0, 4, 5, 6, 7] {
+            assert!(matches!(blocks[index], FeedBlock::Signal(_)));
+        }
+        assert!(!is_message_like(&events[7]));
+        assert!(!is_human_authored(&events[7]));
+        assert!(is_human_authored(&events[8]));
+        assert_eq!(blocks.len(), 9);
+        let projection = project_asks(&blocks);
+        assert_eq!(
+            projection.resolved_asks["q"],
+            QuestionOutcome::Answered {
+                choice: "yes".into(),
+                note: Some("Friday".into())
+            }
         );
-        answer.payload["question_id"] = "q".into();
-        let blocks = group_feed_blocks(&[question.clone(), response.clone(), answer]);
-        assert_eq!(blocks.len(), 2);
-        assert!(matches!(blocks[0], FeedBlock::AskCard(_)));
-        let projection = project_asks(&[question, response]);
-        assert_eq!(projection.resolved_asks["q"], "yes");
-    }
-    #[test]
-    fn a_relayed_human_said_is_shown_once_and_legacy_human_said_is_kept() {
-        let signal = envelope(
-            EventDraft::signal(
-                None,
-                "m",
-                "human",
-                SignalType::new("human_said"),
-                serde_json::json!({"text":"hello"}),
-            ),
-            "s",
+        assert!(matches!(&blocks[8],FeedBlock::Signal(e) if e.id=="duplicate"));
+        assert!(!blocks
+            .iter()
+            .any(|block| matches!(block, FeedBlock::MessageGroup { .. })));
+        assert_eq!(projection.askers_by_question.len(), 1);
+        assert_eq!(
+            message_target(&events[8], &projection.askers_by_question).as_deref(),
+            Some("worker")
         );
-        assert_eq!(group_feed_blocks(std::slice::from_ref(&signal)).len(), 1);
-        let mut message = envelope(EventDraft::message(None, "m", "human", None, "hello"), "m");
-        message.payload["source_event"] = "s".into();
-        assert_eq!(group_feed_blocks(&[signal, message]).len(), 1);
+        assert_eq!(message_text(&events[8]), "yes — Friday");
     }
 }

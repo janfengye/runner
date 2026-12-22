@@ -43,18 +43,26 @@ impl FeedFilter {
         if let Some(types) = &self.types {
             return event_type.is_some_and(|kind| types.contains(kind));
         }
-        self.all
-            || event
-                .pointer("/payload/status/lifecycle")
-                .and_then(Value::as_str)
-                == Some("error")
-            || event
-                .pointer("/payload/status/observation/outcome")
-                .and_then(Value::as_str)
-                == Some("failed")
-            || !event_type.is_some_and(|kind| {
-                matches!(kind, "session_status" | "runner_status" | "inbox_read")
-            })
+        if self.all {
+            return true;
+        }
+        if field(event, "kind") == Some("message") {
+            return event.pointer("/payload/question_id").is_none();
+        }
+        match event_type.and_then(SignalKind::from_name) {
+            Some(SignalKind::InboxRead) => false,
+            Some(SignalKind::SessionStatus) => {
+                event
+                    .pointer("/payload/status/lifecycle")
+                    .and_then(Value::as_str)
+                    == Some("error")
+                    || event
+                        .pointer("/payload/status/observation/outcome")
+                        .and_then(Value::as_str)
+                        == Some("failed")
+            }
+            _ => true,
+        }
     }
 }
 
@@ -314,8 +322,10 @@ pub(super) fn write_follow_events(
             seen.insert(key)
         });
     }
-    output::write_feed_events(&filtered.value, json, quiet, writer).map_err(|error| CliError {
-        code: 1,
-        message: format!("runner mission feed: write failed: {error}"),
+    output::write_feed_events(&filtered.value, filter.all, json, quiet, writer).map_err(|error| {
+        CliError {
+            code: 1,
+            message: format!("runner mission feed: write failed: {error}"),
+        }
     })
 }

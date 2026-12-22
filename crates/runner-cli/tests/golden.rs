@@ -12,6 +12,7 @@ const CREW: &str = "crew-fixture";
 const MISSION: &str = "mission-fixture";
 const SESSION: &str = "session-fixture";
 const ARCHIVED: &str = "01K5ZCJNP00000000000000010";
+const ARCHIVED_SESSION: &str = "01K5ZCJNP00000000000000011";
 const EVENTS: [&str; 3] = [
     "01K5ZCJNP00000000000000001",
     "01K5ZCJNP00000000000000002",
@@ -199,7 +200,7 @@ impl Fixture {
         .unwrap();
         let events = [
             serde_json::json!({"id":EVENTS[0],"ts":STAMP,"crew_id":CREW,"mission_id":MISSION,"kind":"message","from":"reviewer","to":"coder","payload":{"text":"Ready for review\nChecks passed"}}),
-            serde_json::json!({"id":EVENTS[1],"ts":STAMP,"crew_id":CREW,"mission_id":MISSION,"kind":"signal","from":"coder","type":"human_question","payload":{"prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder"}}),
+            serde_json::json!({"id":EVENTS[1],"ts":STAMP,"crew_id":CREW,"mission_id":MISSION,"kind":"signal","from":"coder","type":"ask","payload":{"prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder"}}),
             serde_json::json!({"id":EVENTS[2],"ts":STAMP,"crew_id":CREW,"mission_id":MISSION,"kind":"signal","from":"coder","type":"session_status","payload":{"state":"idle","source":"fixture"}}),
         ];
         let bytes = events
@@ -215,7 +216,7 @@ impl Fixture {
             .unwrap()
             .join("mission-running");
         std::fs::create_dir_all(&active).unwrap();
-        let question = serde_json::json!({"id":EVENTS[1],"ts":STAMP,"crew_id":CREW,"mission_id":"mission-running","kind":"signal","from":"human","type":"human_question","payload":{"prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder"}});
+        let question = serde_json::json!({"id":EVENTS[1],"ts":STAMP,"crew_id":CREW,"mission_id":"mission-running","kind":"signal","from":"coder","type":"ask","payload":{"prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder"}});
         std::fs::write(active.join("events.ndjson"), format!("{question}\n")).unwrap();
         std::fs::write(self.data.join("ui-settings.json"), r#"{"resumeOnLaunch":false,"disabledAgents":["codex","claude-code","antigravity","pi","copilot","trae"]}"#).unwrap();
         std::fs::write(
@@ -401,7 +402,10 @@ impl Fixture {
         let mut names = BTreeMap::new();
         text = ulids
             .replace_all(&text, |caps: &regex::Captures<'_>| {
-                if EVENTS.contains(&&caps[0]) || caps[0] == *ARCHIVED {
+                if EVENTS.contains(&&caps[0])
+                    || caps[0] == *ARCHIVED
+                    || caps[0] == *ARCHIVED_SESSION
+                {
                     return caps[0].to_owned();
                 }
                 let next = names.len() + 1;
@@ -558,10 +562,12 @@ cli_cases! {
     mission_wait_ended => vec!["mission", "wait", MISSION],
     mission_wait_needs_you => vec!["mission", "wait", "mission-running"],
     mission_answer => vec!["mission", "answer", MISSION, EVENTS[1], "yes"],
-    chat_start => vec!["chat", "start", "coder", "--cwd", "not-a-directory"],
-    chat_start_runtime => vec!["chat", "start", "--runtime", "codex", "--cwd", "not-a-directory"],
+    session_start => vec!["session", "start", "coder", "--cwd", "not-a-directory"],
+    session_start_runtime => vec!["session", "start", "--runtime", "codex", "--cwd", "not-a-directory"],
+    session_start_shell => vec!["session", "start", "--shell", "--cwd", "not-a-directory"],
     session_list => vec!["session", "list"],
     session_list_filtered => vec!["session", "list", "--project", "Runner"],
+    session_list_archived => vec!["session", "list", "--archived"],
     session_capture => vec!["session", "capture", SESSION],
     session_send => vec!["session", "send", SESSION, "hello"],
     session_send_key => vec!["session", "send-key", SESSION, "Enter"],
@@ -569,20 +575,15 @@ cli_cases! {
     session_stop => vec!["session", "stop", SESSION],
     session_archive => vec!["session", "archive", SESSION],
     session_archive_with_missions => vec!["session", "archive", "--with-missions", SESSION],
+    session_unarchive => vec!["session", "unarchive", ARCHIVED_SESSION],
+    session_rename => vec!["session", "rename", SESSION, "Renamed chat"],
+    session_pin => vec!["session", "pin", SESSION],
+    session_unpin => vec!["session", "unpin", SESSION],
+    session_fork => vec!["session", "fork", SESSION],
     session_resume => vec!["session", "resume", SESSION],
     session_restart => vec!["session", "restart", SESSION],
     msg_post => vec!["msg", "post", "Hello", "--mission", MISSION, "--to", "reviewer"],
     msg_read => vec!["msg", "read"],
-    signal_ask_lead => vec![
-        "signal",
-        "ask_lead",
-        "--mission",
-        MISSION,
-        "--as",
-        "coder",
-        "--payload",
-        r#"{"question":"Review?"}"#
-    ],
     ask_person => vec!["ask", "Review?", "--mission", MISSION, "--as", "coder"],
     ask_human => vec![
         "ask",
@@ -597,16 +598,6 @@ cli_cases! {
     ],
     call => vec!["call", "role_get", r#"{"id":"role-coder"}"#],
     msg_post_running => vec!["msg", "post", "Hello", "--mission", "mission-running"],
-    signal_running => vec![
-        "signal",
-        "ask_lead",
-        "--mission",
-        "mission-running",
-        "--as",
-        "coder",
-        "--payload",
-        r#"{"question":"Review?"}"#
-    ],
     ask_running => vec!["ask", "Review?", "--mission", "mission-running", "--as", "coder"],
     ask_human_running => vec![
         "ask",
@@ -619,6 +610,10 @@ cli_cases! {
         "--as",
         "coder"
     ],
+    mission_dismiss_running => vec!["mission", "dismiss-question", "mission-running", EVENTS[1]],
+    mission_reopen_pending => vec!["mission", "reopen-question", "mission-running", EVENTS[1]],
+    withdraw_running => vec!["ask", "--mission", "mission-running", "--as", "coder", "--withdraw", EVENTS[1], "--reason", "Done"],
+    replace_running => vec!["ask", "Which build?", "--mission", "mission-running", "--as", "coder", "--replaces", EVENTS[1], "--reason", "Revised"],
     mission_answer_running => vec!["mission", "answer", "mission-running", EVENTS[1], "yes"],
     mission_answer_running_note => vec![
         "mission",
@@ -644,14 +639,12 @@ cli_cases! {
     mission_missing => vec!["mission", "show", "missing"],
     session_missing => vec!["session", "show", "missing"],
     msg_unknown_sender => vec!["msg", "post", "Hello", "--mission", "mission-running", "--as", "ghost"],
-    signal_unknown_sender => vec!["signal", "ask_lead", "--mission", MISSION, "--as", "ghost"],
     mission_feed_cursor => vec!["mission", "feed", MISSION, "--since", "0", "--limit", "1"],
     mission_feed_filters => vec!["mission", "feed", MISSION, "--types", "message", "--from", "reviewer"],
     mission_move => vec!["mission", "move", MISSION, "--project", "Runner"],
     role_duplicate => vec!["role", "create", "coder"],
     role_shell => vec!["role", "create", "new", "--runtime", "shell"],
     mission_move_invalid => vec!["mission", "move", MISSION],
-    signal_unknown => vec!["signal", "unknown", "--mission", MISSION],
 }
 
 fn quote(arg: &str) -> String {
@@ -784,9 +777,10 @@ offline_goldens! {
     inside_cases, built_cli_goldens_inside_mission, true, true;
     mission_add_role => vec!["mission", "add-role", "mission-running", "reviewer"],
     mission_remove_role => vec!["mission", "remove-role", "mission-running", "reviewer"],
+    mission_link => vec!["mission", "link", MISSION, "--chat", SESSION],
+    session_start => vec!["session", "start", "coder"],
     msg_read => vec!["msg", "read"],
     msg_post => vec!["msg", "post", "Direct message", "--to", "reviewer"],
-    signal_ask_lead => vec!["signal", "ask_lead", "--payload", "{\"question\":\"Review?\"}"],
     ask => vec!["ask", "Review?"],
     ask_human => vec!["ask", "--human", "Ship?", "--choices", "yes,no"],
 }
@@ -831,7 +825,6 @@ offline_goldens! {
     role => vec!["role", "--help"],
     crew => vec!["crew", "--help"],
     mission => vec!["mission", "--help"],
-    chat => vec!["chat", "--help"],
     session => vec!["session", "--help"],
     msg => vec!["msg", "--help"],
     help_help => vec!["help", "--help"],
@@ -881,8 +874,10 @@ offline_goldens! {
     mission_unlink => vec!["mission", "unlink", "--help"],
     mission_feed => vec!["mission", "feed", "--help"],
     mission_wait => vec!["mission", "wait", "--help"],
+    mission_dismiss => vec!["mission","dismiss-question","--help"],
+    mission_reopen => vec!["mission","reopen-question","--help"],
     mission_answer => vec!["mission", "answer", "--help"],
-    chat_start => vec!["chat", "start", "--help"],
+    session_start => vec!["session", "start", "--help"],
     session_list => vec!["session", "list", "--help"],
     session_capture => vec!["session", "capture", "--help"],
     session_send => vec!["session", "send", "--help"],
@@ -890,11 +885,15 @@ offline_goldens! {
     session_show => vec!["session", "show", "--help"],
     session_stop => vec!["session", "stop", "--help"],
     session_archive => vec!["session", "archive", "--help"],
+    session_unarchive => vec!["session", "unarchive", "--help"],
+    session_rename => vec!["session", "rename", "--help"],
+    session_pin => vec!["session", "pin", "--help"],
+    session_unpin => vec!["session", "unpin", "--help"],
+    session_fork => vec!["session", "fork", "--help"],
     session_resume => vec!["session", "resume", "--help"],
     session_restart => vec!["session", "restart", "--help"],
     msg_post => vec!["msg", "post", "--help"],
     msg_read => vec!["msg", "read", "--help"],
-    signal => vec!["signal", "--help"],
     ask => vec!["ask", "--help"],
     call => vec!["call", "--help"],
 }
@@ -982,6 +981,22 @@ fn render_case(case: &Case) -> String {
         let conn = pool.get().unwrap();
         conn.execute("UPDATE missions SET linked_session_id = ?1, report_to_chat = 0 WHERE id = 'mission-running'", [SESSION]).unwrap();
     }
+    if !help
+        && (case.args.starts_with(&["session", "unarchive"])
+            || case.args.starts_with(&["session", "list", "--archived"]))
+    {
+        let pool = runner_daemon::db::open_fixture_pool(&fixture.data.join("runner.db")).unwrap();
+        let conn = pool.get().unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id,role_id,project_id,cwd,status,started_at,stopped_at,archived_at,title,agent_runtime,agent_command) VALUES (?1,'role-coder','project-fixture',?2,'stopped',?3,?3,?3,'Archived chat','codex','missing-fixture-agent')",
+            [
+                ARCHIVED_SESSION,
+                fixture.directory.as_path().to_str().unwrap(),
+                STAMP,
+            ],
+        )
+        .unwrap();
+    }
     if case.running {
         fixture.start_with_path(!help && case.args.first().copied() == Some("worktree"));
     }
@@ -1056,13 +1071,33 @@ fn assert_help_coverage(visible: &[Vec<String>], cases: &[Case]) {
 fn mission_answer_reads_its_note_from_stdin() {
     let mut fixture = Fixture::new();
     fixture.start();
+    let ask = fixture
+        .command(false)
+        .args([
+            "ask",
+            "Proceed?",
+            "--mission",
+            "mission-running",
+            "--as",
+            "coder",
+            "-q",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ask.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ask.stderr)
+    );
+    let id = std::str::from_utf8(&ask.stdout).unwrap().trim();
+    assert!(!id.is_empty());
     let mut child = fixture
         .command(false)
         .args([
             "mission",
             "answer",
             "mission-running",
-            EVENTS[1],
+            id,
             "yes",
             "--note-file",
             "-",
@@ -1087,6 +1122,21 @@ fn mission_answer_reads_its_note_from_stdin() {
     );
     let event: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(event["payload"]["note"], "Only on Friday");
+    assert_eq!(event["type"], "respond");
+    assert_eq!(event["payload"]["question_id"], id);
+    let feed = fixture
+        .command(false)
+        .args(["mission", "feed", "mission-running"])
+        .output()
+        .unwrap();
+    assert!(
+        feed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&feed.stderr)
+    );
+    let text = std::str::from_utf8(&feed.stdout).unwrap();
+    assert_eq!(text.matches("Proceed?").count(), 1, "{text}");
+    assert_eq!(text.matches("yes — Only on Friday").count(), 1, "{text}");
 }
 
 #[test]
@@ -1710,16 +1760,25 @@ fn built_mission_wait_isolates_concurrent_missions_and_handles_timeout_and_disco
     assert!(wait_b.0.try_wait().unwrap().is_none());
     assert!(wait_c.0.try_wait().unwrap().is_none());
 
-    // Transition mission_a to Needs you via an in-mission ask_human event; wait_a must exit 10
+    // Transition mission_a to Needs you via an in-mission ask event; wait_a must exit 10
     // while wait_b and wait_c stay blocked.
     let mission_a_dir = runner_core::event_log::mission_dir(&fixture.data, None, &mission_a);
     let log_a = runner_core::event_log::EventLog::open(&mission_a_dir).unwrap();
+    log_a
+        .append(runner_core::EventDraft::signal(
+            None,
+            &mission_a,
+            "human",
+            runner_core::SignalKind::RoleJoined,
+            serde_json::json!({"handle":"coder"}),
+        ))
+        .unwrap();
     log_a
         .append(runner_core::model::EventDraft::signal(
             None,
             &mission_a,
             "coder",
-            runner_core::model::SignalType::new("ask_human"),
+            runner_core::SignalKind::Ask,
             serde_json::json!({"prompt": "Ship?", "choices": ["yes", "no"]}),
         ))
         .unwrap();
@@ -1917,11 +1976,18 @@ fn session_show_text_and_json_keep_launch_values_after_role_edit() {
             String::from_utf8_lossy(&output.stderr)
         );
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(json["agent_runtime"], "codex");
-        assert_eq!(json["agent_command"], "missing-fixture-agent");
-        assert_eq!(json["agent_model"], "fixture-model");
-        assert_eq!(json["agent_effort"], "high");
-        assert_eq!(json["agent_speed"], "fast");
+        assert_eq!(json["session_id"], id);
+        assert_eq!(json["runtime"], "codex");
+        assert_eq!(json["command"], "missing-fixture-agent");
+        assert_eq!(json["model"], "fixture-model");
+        assert_eq!(json["effort"], "high");
+        assert_eq!(json["speed"], "fast");
+        assert_eq!(json["lifecycle"], "stopped");
+        assert_eq!(json["agent_status"]["lifecycle"], "stopped");
+        assert_eq!(
+            json["execution_target"],
+            serde_json::json!({"type": "native"})
+        );
         assert!(json.get("launch_definition").is_none());
         assert!(json.get("launch_definition_json").is_none());
         assert!(!String::from_utf8(output.stdout)
@@ -1995,23 +2061,6 @@ fn cross_mission_writes_are_refused_by_built_cli_with_title_and_offline_id_fallb
             ],
             "runner msg post",
             "posting to another mission isn't allowed",
-        ),
-        (
-            &["signal", "ask_human", "--mission", "mission-running"],
-            "runner signal",
-            "signaling another mission isn't allowed",
-        ),
-        (
-            &[
-                "signal",
-                "ask_human",
-                "--mission",
-                "mission-running",
-                "--as",
-                "coder",
-            ],
-            "runner signal",
-            "signaling another mission isn't allowed",
         ),
         (
             &["ask", "Ship?", "--mission", "mission-running"],
@@ -2257,9 +2306,18 @@ fn session_show_without_argument_uses_session_env_and_refuses_off_bus() {
     );
     let stdout = String::from_utf8(human.stdout).unwrap();
     assert!(
-        stdout.lines().any(|line| line == "PROJECT       Runner"),
+        stdout.lines().any(|line| line == "PROJECT  Runner"),
         "missing PROJECT line in:\n{stdout}"
     );
+
+    // Implicit RUNNER_SESSION_ID must match strictly as an exact ID, never as a prefix.
+    let prefix_env = fixture
+        .command(false)
+        .env("RUNNER_SESSION_ID", &SESSION[..8])
+        .args(["session", "show"])
+        .output()
+        .unwrap();
+    assert_eq!(prefix_env.status.code(), Some(2));
 
     let json_out = fixture
         .command(false)

@@ -34,13 +34,15 @@
 </p>
 
 <p align="center">
-  <img src="assets/hero.png" alt="Claude Code shows five passing tests in the desktop terminal, with Antigravity CLI as reviewer and Codex on QA. Two iPhone screens show the project list and a question from the crew." width="100%" />
+  <img src="assets/hero.png" alt="Claude Code shows five passing tests in the desktop terminal, with Antigravity CLI as reviewer and Codex on QA. An iPhone shows the project list and an Android phone shows a mission feed with a question from the crew." width="100%" />
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a>
   ·
   <a href="#demo">Demo</a>
+  ·
+  <a href="#mobile">Mobile</a>
   ·
   <a href="#features">Features</a>
   ·
@@ -49,8 +51,6 @@
   <a href="#supported-agents">Agents</a>
   ·
   <a href="#example-crew">Example crew</a>
-  ·
-  <a href="#mobile">Mobile</a>
   ·
   <a href="#community">Community</a>
   ·
@@ -70,6 +70,23 @@ To try a team instead, keep the starter crew enabled during setup. In the launch
 Watch a crew work in real terminals and ask you a question. Review the diff in the sidebar, then follow along from your phone.
 
 https://github.com/user-attachments/assets/13e4d920-a803-47d5-8a99-8078b364bc3e
+
+## Mobile
+
+Use your phone to watch live terminals, start chats and missions, and answer your crew on a paired Mac, Windows or Linux computer. Both mobile apps are open source.
+
+| Platform | Stage | Install | Source code |
+| --- | --- | --- | --- |
+| iOS | Public beta | [Join on TestFlight](https://testflight.apple.com/join/CRdfZzmS) | [runner-ios](https://github.com/yicheng47/runner-ios) |
+| Android | Alpha | [Download the APK](https://github.com/yicheng47/runner-android/releases/latest) | [runner-android](https://github.com/yicheng47/runner-android) |
+
+[Pair over your local network or Tailscale](./docs/guide/guides/remote-access.md) with a one-time QR code or link. Direct connections work without a Runner account or invite.
+
+> **Optional relay.** Runner’s hosted relay adds cloud discovery, a fallback when direct connections fail, and push notifications on iPhone. The relay is in invite-only private beta in mainland China. [Join the relay waitlist →](https://runnersh.dev/beta/)
+
+<p align="center">
+  <img src="assets/ios-showcase-0.22.0.png" alt="Runner for iOS showing the connection map, active sessions, a crew question and a live terminal" width="100%" />
+</p>
 
 ## Features
 
@@ -91,7 +108,7 @@ The native desktop app is built with Rust, GPUI and libghostty-vt. Your session 
 
 - **Background sessions.** Choose **Keep running** when you quit. Runner’s background service (`runnerd`) keeps the terminals live so you can reconnect later.
 - **Notifications.** Click a desktop notification to open the chat or mission that needs you.
-- **Remote access.** Switch computers in the sidebar or [connect from your iPhone](#mobile). Sessions are encrypted end to end.
+- **Remote access.** Switch computers in the sidebar or [connect from your phone](#mobile). Sessions are encrypted end to end.
 
 ### Tools and automation
 
@@ -121,28 +138,14 @@ Try this goal in a test repository where the agents can edit files and run comma
 
 [Browse example crews](./examples/) for development, writing and video production. Import a `.crew.toml` file from **Crews → + → Import template…** or run `runner crew import <file> --dry-run` to preview it. [Import crews and roles →](./docs/guide/guides/build-a-crew.md#share-or-import-a-template)
 
-## Mobile
-
-**[Join the Runner for iOS public beta on TestFlight →](https://testflight.apple.com/join/CRdfZzmS)**
-
-Use your iPhone to watch live terminals, start chats and missions, and answer your crew on a paired Mac, Windows or Linux computer.
-
-[Pair over your local network or Tailscale](./docs/guide/guides/remote-access.md) with a one-time QR code or link. Direct connections work without a Runner account or invite.
-
-> **Optional relay.** Runner’s hosted relay adds cloud discovery, a fallback when direct connections fail, and push notifications on iPhone. The relay is in invite-only private beta in mainland China. [Join the relay waitlist →](https://runnersh.dev/beta/)
-
-<p align="center">
-  <img src="assets/ios-showcase-0.22.0.png" alt="Runner for iOS showing the connection map, active sessions, a crew question and a live terminal" width="100%" />
-</p>
-
 ## Community
 
 - Join the [Runner Discord](https://discord.gg/6BrfZdHKNf) for questions, workflows, bug reports and contribution discussions.
 - Bugs and feature requests: [GitHub Issues](https://github.com/yicheng47/runner/issues).
 - Thanks to [LINUX DO](https://linux.do) for providing a community for discussion and sharing open-source projects.
-- Scan the QR code below to join the Runner WeChat group for setup help, workflows and feedback. Updated on 2026-12-14; group QR codes expire after 7 days. If it has expired, [open an issue](https://github.com/yicheng47/runner/issues/new) so I can refresh it.
+- Scan the QR code below to join the Runner WeChat group for setup help, workflows and feedback. The code was updated on 2026-12-22 and expires after 7 days. If it has expired, [open an issue](https://github.com/yicheng47/runner/issues/new) so I can refresh it.
 
-<img src="assets/wechat_group_qr.png" alt="Runner 微信用户群二维码" width="200" />
+<img src="assets/wechat_group_qr.png" alt="Runner WeChat group QR code" width="200" />
 
 ## Support Runner
 

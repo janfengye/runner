@@ -60,6 +60,8 @@ pub(super) struct RemoteMission {
     pub(super) feed: Option<Entity<MissionFeed>>,
     pub(super) feed_subscription: Option<Subscription>,
     feed_ids: Vec<String>,
+    pub(super) feed_goal: Option<String>,
+    pub(super) generic_signals: HashSet<String>,
     projected_asks: Option<Vec<runner_core::companion::Ask>>,
     pending: HashSet<String>,
     pub(super) shell_pending: bool,
@@ -415,24 +417,27 @@ impl MissionWorkspace {
             return;
         };
         for ask in mission.asks {
-            let represented = self.events.iter().any(|event| {
-                event
-                    .signal_type
-                    .as_ref()
-                    .is_some_and(|kind| kind.as_str() == "human_question")
-                    && event
-                        .payload
-                        .get("question_id")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or(&event.id)
-                        == ask.question
+            // Feed updates can arrive before the overview drops a retired question.
+            let represented = self.feed_blocks.iter().any(|block| match block {
+                FeedBlock::AskCard {
+                    question_id, event, ..
+                } => question_id == &ask.question || event.payload["replaces"] == ask.question,
+                FeedBlock::MessageGroup { events, .. } => events.iter().any(|event| {
+                    event.signal_kind() == Some(SignalKind::Respond)
+                        && event.payload["question_id"] == ask.question
+                }),
+                _ => false,
             });
             if !represented {
                 self.feed_blocks.push(FeedBlock::PendingAsk(
                     crate::surfaces::front_page::model::MissionQuestionDisplay {
                         id: ask.question.clone(),
                         markdown_id: ask.question,
-                        asker: ask.from,
+                        asker: if ask.from == "router" {
+                            "?".into()
+                        } else {
+                            ask.from
+                        },
                         prompt: ask.prompt,
                         choices: ask
                             .choices
@@ -480,7 +485,7 @@ impl MissionWorkspace {
     }
 }
 
-fn remote_event(mission: &str, entry: &FeedEntry) -> Option<Event> {
+pub(super) fn remote_event(mission: &str, entry: &FeedEntry) -> Option<Event> {
     let ts = chrono::DateTime::parse_from_rfc3339(&entry.ts)
         .ok()?
         .with_timezone(&chrono::Utc);
@@ -499,15 +504,46 @@ fn remote_event(mission: &str, entry: &FeedEntry) -> Option<Event> {
             question,
             prompt,
             choices,
+            replaces,
+            reason,
+            outcome,
         } => (
             EventKind::Signal,
-            Some("human_question".into()),
-            serde_json::json!({"question_id": question, "prompt": prompt, "choices": choices, "remote_from": entry.from}),
+            Some(SignalKind::Ask.into()),
+            serde_json::json!({"question_id": question, "prompt": prompt, "choices": choices, "replaces":replaces, "reason":reason, "outcome":outcome}),
         ),
-        FeedContent::Answer { question, text } => (
+        FeedContent::QuestionUpdate {
+            question,
+            status,
+            reason,
+            asker,
+            prompt,
+        } => (
             EventKind::Signal,
-            Some("human_response".into()),
-            serde_json::json!({"question_id": question, "choice": text}),
+            Some(
+                match status {
+                    runner_core::companion::QuestionUpdateStatus::Dismissed => {
+                        SignalKind::DismissQuestion
+                    }
+                    runner_core::companion::QuestionUpdateStatus::Reopened => {
+                        SignalKind::ReopenQuestion
+                    }
+                    runner_core::companion::QuestionUpdateStatus::Withdrawn => {
+                        SignalKind::WithdrawQuestion
+                    }
+                }
+                .into(),
+            ),
+            serde_json::json!({"question_id":question,"reason":reason,"asker":asker,"prompt":prompt}),
+        ),
+        FeedContent::Answer {
+            question,
+            text,
+            note,
+        } => (
+            EventKind::Signal,
+            Some(SignalKind::Respond.into()),
+            serde_json::json!({"question_id": question, "choice": text, "note":note}),
         ),
         FeedContent::Signal { signal, payload } => (
             EventKind::Signal,
@@ -652,7 +688,7 @@ impl MissionPresentation {
     pub(super) fn is_remote(&self) -> bool {
         matches!(self, Self::Remote(_))
     }
-    fn remote(&self) -> Option<&RemoteMission> {
+    pub(super) fn remote(&self) -> Option<&RemoteMission> {
         match self {
             Self::Local => None,
             Self::Remote(remote) => Some(remote),
@@ -917,9 +953,23 @@ impl MissionPresentation {
             .iter()
             .map(|entry| entry.id.clone())
             .collect::<Vec<_>>();
-        if remote.feed_ids == ids {
+        let goal = remote
+            .feed
+            .as_ref()
+            .and_then(|feed| feed.read(cx).goal.clone());
+        if remote.feed_ids == ids && remote.feed_goal == goal {
             return None;
         }
+        remote.feed_goal = goal;
+        // A host-rejected signal must stay generic even if its name matches a typed card.
+        remote.generic_signals = entries
+            .iter()
+            .filter(|entry| {
+                matches!(&entry.content, FeedContent::Signal { signal, .. }
+                    if SignalKind::from_name(signal).is_some_and(SignalKind::is_question))
+            })
+            .map(|entry| entry.id.clone())
+            .collect();
         let appended = remote
             .feed_ids
             .last()
@@ -927,6 +977,7 @@ impl MissionPresentation {
             .map(|tail| {
                 entries[tail + 1..]
                     .iter()
+                    .filter(|entry| !remote.generic_signals.contains(&entry.id))
                     .filter_map(|entry| remote_event(mission_id?, entry))
                     .collect()
             })
@@ -987,6 +1038,8 @@ impl MissionPresentation {
         remote.feed = None;
         remote.feed_subscription = None;
         remote.feed_ids.clear();
+        remote.feed_goal = None;
+        remote.generic_signals.clear();
         remote.projected_asks = None;
         remote.reset_actions();
         remote.selected_handle = None;
@@ -1305,6 +1358,8 @@ impl MissionPresentation {
             feed: None,
             feed_subscription: None,
             feed_ids: Vec::new(),
+            feed_goal: None,
+            generic_signals: HashSet::new(),
             projected_asks: None,
             pending: HashSet::new(),
             shell_pending: false,

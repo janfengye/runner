@@ -279,6 +279,7 @@ impl SessionManager {
             crew_id: Option<String>,
             mission_id: String,
             mission_cwd: Option<String>,
+            mission_goal: Option<String>,
             slot_handle: String,
             roster: crate::ops::mission::roster::LoadedRoster,
         }
@@ -301,8 +302,8 @@ impl SessionManager {
                         let removed = runner_core::EventLog::open(&dir).and_then(|log| log.read_from_lossy(0)).ok()
                             .and_then(|(entries, _)| entries.into_iter().find(|entry| {
                                 let event = &entry.event;
-                                event.kind == runner_core::EventKind::Signal && event.from == "human"
-                                    && event.signal_type.as_ref().is_some_and(|kind| kind.as_str() == "role_removed")
+                                event.from == "human"
+                                    && event.signal_kind() == Some(runner_core::SignalKind::RoleRemoved)
                                     && event.payload["slot_id"] == sid
                             }));
                         match removed.and_then(|entry| entry.event.payload["handle"].as_str().map(str::to_owned)) {
@@ -314,6 +315,7 @@ impl SessionManager {
                     crew_id: mission.crew_id,
                     mission_id: mission.id,
                     mission_cwd: mission.cwd,
+                    mission_goal: mission.goal_override,
                     slot_handle: slot.slot_handle.clone(),
                     roster,
                 })
@@ -709,15 +711,12 @@ impl SessionManager {
             let ctx = mission_ctx
                 .as_ref()
                 .ok_or_else(|| Error::msg("only mission slots can be restarted"))?;
-            let log = open_mission_event_log(app_data_dir, ctx.crew_id.as_deref(), &ctx.mission_id)
-                .ok_or_else(|| Error::msg("mission event log unavailable"))?;
-            let goal = router::LaunchInputs::latest_mission_goal_text(&log);
             let planned = Self::plan_fresh_member_prompt_with_adapter(
                 adapter,
                 &role,
                 &ctx.slot_handle,
                 ctx.roster.file.crew_addendum.as_deref(),
-                Some(&goal),
+                ctx.mission_goal.as_deref(),
                 &custom_flags,
                 &spec.env,
             )?;
@@ -769,15 +768,9 @@ impl SessionManager {
                         let first_turn = if plan.resuming {
                             None
                         } else {
-                            let log = open_mission_event_log(
-                                app_data_dir,
-                                ctx.crew_id.as_deref(),
-                                &ctx.mission_id,
-                            )
-                            .ok_or_else(|| Error::msg("mission event log unavailable"))?;
-                            let goal = router::LaunchInputs::latest_mission_goal_text(&log);
-                            let body =
-                                router::prompt::compose_member_native_first_turn(Some(&goal));
+                            let body = router::prompt::compose_member_native_first_turn(
+                                ctx.mission_goal.as_deref(),
+                            );
                             crate::ops::mission::ensure_first_turn_fits(&ctx.slot_handle, &body)?;
                             Some(body)
                         };
@@ -807,17 +800,10 @@ impl SessionManager {
                 }
                 crate::model::PromptDelivery::Legacy if role.runtime == Runtime::Pi.key() => {
                     if let Some(ctx) = mission_ctx.as_ref() {
-                        let log = open_mission_event_log(
-                            app_data_dir,
-                            ctx.crew_id.as_deref(),
-                            &ctx.mission_id,
-                        )
-                        .ok_or_else(|| Error::msg("mission event log unavailable"))?;
-                        let goal = router::LaunchInputs::latest_mission_goal_text(&log);
                         let body = router::prompt::compose_member_first_turn(
                             role.system_prompt.as_deref(),
                             ctx.roster.file.crew_addendum.as_deref(),
-                            Some(&goal),
+                            ctx.mission_goal.as_deref(),
                         );
                         if plan.resuming {
                             (Some(body), None)
@@ -838,17 +824,10 @@ impl SessionManager {
                     if plan.resuming {
                         (None, None)
                     } else if let Some(ctx) = mission_ctx.as_ref() {
-                        let log = open_mission_event_log(
-                            app_data_dir,
-                            ctx.crew_id.as_deref(),
-                            &ctx.mission_id,
-                        )
-                        .ok_or_else(|| Error::msg("mission event log unavailable"))?;
-                        let goal = router::LaunchInputs::latest_mission_goal_text(&log);
                         let body = router::prompt::compose_member_first_turn(
                             role.system_prompt.as_deref(),
                             ctx.roster.file.crew_addendum.as_deref(),
-                            Some(&goal),
+                            ctx.mission_goal.as_deref(),
                         );
                         crate::ops::mission::ensure_first_turn_fits(&ctx.slot_handle, &body)?;
                         (None, Some(body))
@@ -998,15 +977,6 @@ impl SessionManager {
             self.kill(session_id)?;
         }
 
-        let mut prepared_capture = self.prepare_runtime_capture_baseline(
-            &role,
-            session_id,
-            resolved_cwd.as_deref(),
-            plan.assigned_key.as_deref(),
-            fresh,
-            &pool,
-            spec.wsl_target.as_ref(),
-        );
         let resume_emit_ctx = mission_ctx.as_ref().and_then(|ctx| {
             open_mission_event_log(app_data_dir, ctx.crew_id.as_deref(), &ctx.mission_id).map(
                 |event_log| ForwarderEmitCtx {
@@ -1289,14 +1259,6 @@ impl SessionManager {
         };
 
         let capture_stop = output.stop_flag();
-        self.bind_prepared_runtime_capture(
-            &role,
-            &mut prepared_capture,
-            session_id,
-            app_data_dir,
-            &started_at,
-            plan.assigned_key.clone(),
-        );
         let pending_first_turn = self.build_pending_first_turn(
             &role,
             &plan,
@@ -1406,19 +1368,15 @@ impl SessionManager {
         drop(session_publish_guard);
         drop(mission_publish_guard);
 
-        self.start_prepared_runtime_capture(
-            &role,
-            prepared_capture,
+        self.start_runtime_capture(
+            &role.runtime,
             session_id,
             snap.mission_id.clone(),
-            resolved_cwd.clone(),
-            plan.assigned_key.clone(),
             app_data_dir,
             &started_at,
             capture_stop,
             &pool,
             &events,
-            wsl_target,
         );
 
         if let Some(ctx) = rollout_capture.as_ref() {

@@ -83,12 +83,7 @@ pub(super) enum Command {
         #[command(subcommand)]
         command: MissionCommand,
     },
-    /// Start direct chats.
-    Chat {
-        #[command(subcommand)]
-        command: ChatCommand,
-    },
-    /// Inspect and manage sessions.
+    /// Start, inspect, and manage sessions.
     Session {
         #[command(subcommand)]
         command: SessionCommand,
@@ -97,20 +92,6 @@ pub(super) enum Command {
     Msg {
         #[command(subcommand)]
         command: MsgCommand,
-    },
-    /// Emit a typed signal.
-    Signal {
-        /// Signal type from the Runner coordination protocol.
-        r#type: String,
-        /// JSON object carried by the signal.
-        #[arg(long)]
-        payload: Option<String>,
-        /// Mission ID or unique prefix; required outside a mission; inside one, only the caller's own mission.
-        #[arg(long)]
-        mission: Option<String>,
-        /// Attribute the signal to this roster handle.
-        #[arg(long = "as")]
-        from: Option<String>,
     },
     /// Ask the person at the app.
     Ask(AskArgs),
@@ -513,6 +494,8 @@ pub(super) enum MissionCommand {
     /// Remove a mission's link to its chat.
     Unlink { mission: String },
     /// Print a window from the mission event feed.
+    ///
+    /// Hides routine session_status, inbox_read and answer copies by default, including with --from or --watch. Unfiltered one-shot --json returns raw events.
     Feed {
         mission: Option<String>,
         /// Watch pushed events until the mission ends or all its sessions exit.
@@ -533,7 +516,7 @@ pub(super) enum MissionCommand {
         /// Include only events from this handle.
         #[arg(long)]
         from: Option<String>,
-        /// Include session_status and inbox_read noise.
+        /// Include routine session_status, inbox_read and answer copies.
         #[arg(long)]
         all: bool,
     },
@@ -544,6 +527,16 @@ pub(super) enum MissionCommand {
         /// Maximum duration to wait (for example 30s, 5m, 1h30m, 500ms).
         #[arg(long, value_name = "DURATION")]
         timeout: Option<String>,
+    },
+    /// Dismiss a pending question without replying (person only).
+    DismissQuestion {
+        mission: String,
+        question_id: String,
+    },
+    /// Restore a dismissed question (person only).
+    ReopenQuestion {
+        mission: String,
+        question_id: String,
     },
     /// Answer a pending person question.
     Answer {
@@ -559,39 +552,21 @@ pub(super) enum MissionCommand {
     },
 }
 
-#[derive(Subcommand, Debug)]
-pub(super) enum ChatCommand {
-    /// Start a role-backed or runtime-only direct chat.
-    Start {
-        role: Option<String>,
-        /// Start a role-free chat with this runtime.
-        #[arg(long, conflicts_with = "role")]
-        runtime: Option<String>,
-        /// Model override.
-        #[arg(long)]
-        model: Option<String>,
-        /// Reasoning effort override.
-        #[arg(long)]
-        effort: Option<String>,
-        /// Codex Speed override: inherit, standard, or fast.
-        #[arg(long)]
-        speed: Option<SpeedArg>,
-        /// Project ID or exact name to file the chat under.
-        #[arg(long)]
-        project: Option<String>,
-        /// Chat directory; defaults to --project's directory or the current directory.
-        #[arg(long)]
-        cwd: Option<PathBuf>,
-        /// Create or reuse a linked git worktree for the chat.
-        #[arg(long)]
-        worktree: Option<String>,
-        /// Base ref for a new worktree branch; requires --worktree.
-        #[arg(long, requires = "worktree")]
-        base: Option<String>,
-        /// Execution environment override on Windows: native or wsl.
-        #[arg(long)]
-        target: Option<TargetArg>,
-    },
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SessionKindArg {
+    Chat,
+    Member,
+    Shell,
+}
+
+impl From<SessionKindArg> for runner_core::protocol::SessionKind {
+    fn from(value: SessionKindArg) -> Self {
+        match value {
+            SessionKindArg::Chat => Self::Chat,
+            SessionKindArg::Member => Self::Member,
+            SessionKindArg::Shell => Self::Shell,
+        }
+    }
 }
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -613,11 +588,60 @@ impl From<CaptureFormatArg> for runner_core::protocol::SessionCaptureFormat {
 
 #[derive(Subcommand, Debug)]
 pub(super) enum SessionCommand {
-    /// List recent direct-chat sessions, or filter visible sessions across projects, missions and tabs.
+    /// Start a role-backed chat, runtime-only chat, or standalone terminal tab.
+    #[command(group(
+        clap::ArgGroup::new("start_target")
+            .args(["role", "runtime", "shell"])
+            .required(true)
+    ))]
+    Start {
+        /// Role handle to start a direct chat for.
+        role: Option<String>,
+        /// Start a role-free chat with this runtime, or `shell` for a standalone terminal tab.
+        #[arg(long, conflicts_with_all = ["role", "shell"])]
+        runtime: Option<String>,
+        /// Open a standalone terminal tab running the login shell.
+        #[arg(long, conflicts_with_all = ["role", "runtime"])]
+        shell: bool,
+        /// Model override (agent chats only).
+        #[arg(long)]
+        model: Option<String>,
+        /// Reasoning effort override (agent chats only).
+        #[arg(long)]
+        effort: Option<String>,
+        /// Codex Speed override: inherit, standard, or fast (agent chats only).
+        #[arg(long)]
+        speed: Option<SpeedArg>,
+        /// Project ID or exact name to file the session under.
+        #[arg(long)]
+        project: Option<String>,
+        /// Working directory; defaults to --project's directory or the current directory.
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// Create or reuse a linked git worktree for the session.
+        #[arg(long)]
+        worktree: Option<String>,
+        /// Base ref for a new worktree branch; requires --worktree.
+        #[arg(long, requires = "worktree")]
+        base: Option<String>,
+        /// Execution environment override on Windows: native or wsl (agent chats only).
+        #[arg(long)]
+        target: Option<TargetArg>,
+        /// First user turn sent once the direct chat starts (agent chats only).
+        #[arg(long, conflicts_with = "prompt_file")]
+        prompt: Option<String>,
+        /// Read the first user turn from a file, or `-` for stdin (agent chats only).
+        #[arg(long, conflicts_with = "prompt")]
+        prompt_file: Option<PathBuf>,
+    },
+    /// List visible sessions across projects, missions, and tabs (or archived direct chats).
     List {
         /// Show only sessions with a live process.
         #[arg(long)]
         live: bool,
+        /// Filter by session kind: chat, member, or shell.
+        #[arg(long, value_enum)]
+        kind: Option<SessionKindArg>,
         /// Filter by project ID or exact project name.
         #[arg(long, value_name = "ID_OR_NAME")]
         project: Option<String>,
@@ -630,6 +654,14 @@ pub(super) enum SessionCommand {
         /// Case-insensitive literal match on session title, member handle or runtime.
         #[arg(long, value_name = "TEXT")]
         search: Option<String>,
+        /// List archived direct chats instead of unarchived sessions (outside a mission only).
+        #[arg(long, conflicts_with_all = ["live", "mission", "tab"])]
+        archived: bool,
+    },
+    /// Show one session with its live status and details.
+    Show {
+        /// Session ID or unique prefix; defaults to this session.
+        session: Option<String>,
     },
     /// Capture the active screen and optional history of a live local session.
     #[command(
@@ -681,13 +713,12 @@ pub(super) enum SessionCommand {
         /// Logical key chord (for example Enter, Shift+Enter, Up, Ctrl+C).
         key: String,
     },
-    /// Show one session with its live agent status.
-    Show {
-        /// Session ID or unique prefix; defaults to this session.
-        session: Option<String>,
-    },
-    /// Stop a session and leave it resumable.
+    /// Stop a session (closes a terminal cleanly; leaves chats and mission members resumable).
     Stop { session: String },
+    /// Resume a stopped or crashed chat or mission member.
+    Resume { session: String },
+    /// Restart a mission session with a fresh conversation.
+    Restart { session: String },
     /// Stop and archive a direct chat.
     Archive {
         session: String,
@@ -695,33 +726,45 @@ pub(super) enum SessionCommand {
         #[arg(long)]
         with_missions: bool,
     },
-    /// Resume a stopped session.
-    Resume { session: String },
-    /// Restart a mission session with a fresh conversation.
-    Restart { session: String },
+    /// Restore an archived direct chat to active lists.
+    Unarchive { session: String },
+    /// Rename an unarchived direct chat.
+    Rename { session: String, title: String },
+    /// Pin an unarchived direct chat (and its saved tab) in the sidebar.
+    Pin { session: String },
+    /// Unpin an unarchived direct chat (and its saved tab) in the sidebar.
+    Unpin { session: String },
+    /// Fork an unarchived forkable direct chat into a new tab.
+    Fork {
+        session: String,
+        /// Optional title for the forked chat.
+        #[arg(long)]
+        title: Option<String>,
+    },
 }
 
 impl SessionCommand {
     pub(super) fn list_filter(&self) -> Option<runner_core::protocol::SessionListFilter> {
         let Self::List {
             live,
+            kind,
             project,
             mission,
             tab,
             search,
+            archived,
         } = self
         else {
             return None;
         };
-        if !*live && project.is_none() && mission.is_none() && tab.is_none() && search.is_none() {
-            return None;
-        }
         Some(runner_core::protocol::SessionListFilter {
             live: *live,
+            kind: kind.map(Into::into),
             project: project.clone(),
             mission: mission.clone(),
             tab: tab.clone(),
             search: search.clone(),
+            archived: *archived,
         })
     }
 }
@@ -837,6 +880,15 @@ pub(super) struct AskArgs {
     /// Mission ID or unique prefix; required outside a mission; inside one, only the caller's own mission.
     #[arg(long)]
     pub(super) mission: Option<String>,
+    /// Withdraw your own pending question.
+    #[arg(long, value_name="ID", requires="reason", conflicts_with_all=["question","human","choices","replaces"])]
+    pub(super) withdraw: Option<String>,
+    /// Replace your own pending question with this one.
+    #[arg(long, value_name = "ID", requires = "reason")]
+    pub(super) replaces: Option<String>,
+    /// Why the earlier question no longer applies.
+    #[arg(long)]
+    pub(super) reason: Option<String>,
     /// Attribute the question to this roster handle.
     #[arg(long = "as")]
     pub(super) from: Option<String>,

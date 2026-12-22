@@ -2336,3 +2336,51 @@ fn worktree_actions_optional_fields_and_errors_round_trip_with_legacy_compatibil
         WorktreeErrorKind::Unrecognized("futureKind".into())
     );
 }
+
+#[test]
+fn optional_feed_goal_and_answer_note() {
+    for value in [None, Some("Only on Friday".to_string())] {
+        let page = FeedPage {
+            goal: value.clone(),
+            entries: vec![],
+            before: None,
+        };
+        let answer = FeedContent::Answer {
+            question: "q".into(),
+            text: "yes".into(),
+            note: value.clone(),
+        };
+        let wire = serde_json::to_value(&page).unwrap();
+        assert_eq!(wire.get("goal").is_some(), value.is_some());
+        assert_eq!(serde_json::from_value::<FeedPage>(wire).unwrap(), page);
+        let wire = serde_json::to_value(&answer).unwrap();
+        assert_eq!(wire.get("note").is_some(), value.is_some());
+        assert_eq!(serde_json::from_value::<FeedContent>(wire).unwrap(), answer);
+    }
+}
+
+#[test]
+fn question_actions_and_feed_additions_round_trip() {
+    for name in ["dismissQuestion", "reopenQuestion"] {
+        let wire = serde_json::json!({"type":name,"id":2,"mission":"m","question":"q"});
+        let mut request: ActionRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(request.id(), 2);
+        assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+        request.set_id(5);
+        assert_eq!(request.id(), 5);
+        assert!(matches!(
+            ClientMessage::decode(&serde_json::to_vec(&wire).unwrap()).unwrap(),
+            ClientMessage::Action(_)
+        ));
+    }
+    for wire in [
+        serde_json::json!({"kind":"ask","question":"a","prompt":"A","choices":null}),
+        serde_json::json!({"kind":"ask","question":"b","prompt":"B","choices":["yes"],"replaces":"a","reason":"new","outcome":{"kind":"answered","choice":"yes","note":"later"}}),
+        serde_json::json!({"kind":"questionUpdate","question":"a","status":"reopened"}),
+        serde_json::json!({"kind":"questionUpdate","question":"a","status":"withdrawn","asker":"qa","prompt":"Go?","reason":"done"}),
+    ] {
+        let content: FeedContent = serde_json::from_value(wire.clone()).unwrap();
+        assert!(!matches!(content, FeedContent::Unknown(_)));
+        assert_eq!(serde_json::to_value(content).unwrap(), wire);
+    }
+}

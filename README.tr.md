@@ -34,13 +34,15 @@
 </p>
 
 <p align="center">
-  <img src="assets/hero.png" alt="Masaüstünde Claude Code terminali beş testin de geçtiğini gösteriyor. Antigravity CLI kodu inceliyor, Codex test sonuçlarını doğruluyor. İki iPhone ekranında proje listesi ve ekibin sorusu yer alıyor." width="100%" />
+  <img src="assets/hero.png" alt="Masaüstünde Claude Code terminali beş testin de geçtiğini gösteriyor. Antigravity CLI kodu inceliyor, Codex test sonuçlarını doğruluyor. Bir iPhone ekranında proje listesi, bir Android telefon ekranında ise görev akışı ve ekibin sorusu yer alıyor." width="100%" />
 </p>
 
 <p align="center">
   <a href="#hızlı-başlangıç">Hızlı başlangıç</a>
   ·
   <a href="#demo">Demo</a>
+  ·
+  <a href="#mobil">Mobil</a>
   ·
   <a href="#özellikler">Özellikler</a>
   ·
@@ -49,8 +51,6 @@
   <a href="#desteklenen-ajanlar">Ajanlar</a>
   ·
   <a href="#örnek-ekip">Örnek ekip</a>
-  ·
-  <a href="#mobil">Mobil</a>
   ·
   <a href="#topluluk">Topluluk</a>
   ·
@@ -70,6 +70,23 @@ Bir ekiple başlamak için kurulum sırasında başlangıç ekibi seçeneğini a
 Bir ekibin gerçek terminallerde nasıl çalıştığını ve size nasıl soru sorduğunu izleyin. Ardından değişiklikleri inceleyin ve çalışmayı telefonunuzdan takip edin.
 
 https://github.com/user-attachments/assets/13e4d920-a803-47d5-8a99-8078b364bc3e
+
+## Mobil
+
+Telefonunuzdan eşleştirdiğiniz Mac, Windows veya Linux bilgisayarındaki canlı terminalleri izleyin, sohbet ve görev başlatın ve ekibinize yanıt verin. Her iki mobil uygulama da açık kaynaklıdır.
+
+| Platform | Aşama | Kurulum | Kaynak kodu |
+| --- | --- | --- | --- |
+| iOS | Herkese açık beta | [TestFlight üzerinden katılın](https://testflight.apple.com/join/CRdfZzmS) | [runner-ios](https://github.com/yicheng47/runner-ios) |
+| Android | Alfa | [APK dosyasını indirin](https://github.com/yicheng47/runner-android/releases/latest) | [runner-android](https://github.com/yicheng47/runner-android) |
+
+Tek kullanımlık QR kodu veya bağlantıyla [yerel ağınız ya da Tailscale üzerinden eşleştirin](./docs/guide/guides/remote-access.md). Doğrudan bağlantı için Runner hesabı veya davetiye gerekmez.
+
+> **İsteğe bağlı aktarım hizmeti.** Runner’ın aktarım sunucusu bulut üzerinden cihaz keşfi, doğrudan bağlantı kurulamadığında yedek bağlantı ve iPhone’a anlık bildirim sağlar. Hizmet şu anda yalnızca Çin anakarasında davetle erişilen özel beta aşamasındadır. [Bekleme listesine katılın →](https://runnersh.dev/beta/)
+
+<p align="center">
+  <img src="assets/ios-showcase-0.22.0.png" alt="iOS için Runner’da bağlantı haritası, etkin oturumlar, ekipten gelen bir soru ve canlı terminal" width="100%" />
+</p>
 
 ## Özellikler
 
@@ -91,7 +108,7 @@ Yerel masaüstü uygulaması Rust, GPUI ve libghostty-vt ile geliştirildi. Otur
 
 - **Arka plan oturumları.** Çıkarken **Keep running** seçeneğini belirleyin. Arka plan hizmeti (`runnerd`) terminalleri açık tutar, böylece daha sonra yeniden bağlanabilirsiniz.
 - **Bildirimler.** İlgili sohbeti veya görevi açmak için masaüstü bildirimine tıklayın.
-- **Uzaktan erişim.** Kenar çubuğundan başka bir bilgisayara geçin veya [iPhone’unuzdan bağlanın](#mobil). Oturumlar uçtan uca şifrelenir.
+- **Uzaktan erişim.** Kenar çubuğundan başka bir bilgisayara geçin veya [telefonunuzdan bağlanın](#mobil). Oturumlar uçtan uca şifrelenir.
 
 ### Araçlar ve otomasyon
 
@@ -121,28 +138,14 @@ Ajanların dosyaları düzenleyip komut çalıştırabileceği bir test deposund
 
 Yazılım geliştirme, yazı ve video üretimi için [örnek ekiplere göz atın](./examples/). `.crew.toml` dosyasını **Crews → + → Import template…** ile içe aktarın veya önizleme için `runner crew import <file> --dry-run` komutunu çalıştırın. [Ekipleri ve rolleri içe aktarma →](./docs/guide/guides/build-a-crew.md#share-or-import-a-template)
 
-## Mobil
-
-**[TestFlight üzerinden iOS için Runner’ın herkese açık betasına katılın →](https://testflight.apple.com/join/CRdfZzmS)**
-
-iPhone’unuzdan eşleştirdiğiniz Mac, Windows veya Linux bilgisayarındaki canlı terminalleri izleyin, sohbet ve görev başlatın ve ekibinize yanıt verin.
-
-Tek kullanımlık QR kodu veya bağlantıyla [yerel ağınız ya da Tailscale üzerinden eşleştirin](./docs/guide/guides/remote-access.md). Doğrudan bağlantı için Runner hesabı veya davetiye gerekmez.
-
-> **İsteğe bağlı aktarım hizmeti.** Runner’ın aktarım sunucusu bulut üzerinden cihaz keşfi, doğrudan bağlantı kurulamadığında yedek bağlantı ve iPhone’a anlık bildirim sağlar. Hizmet şu anda yalnızca Çin anakarasında davetle erişilen özel beta aşamasındadır. [Bekleme listesine katılın →](https://runnersh.dev/beta/)
-
-<p align="center">
-  <img src="assets/ios-showcase-0.22.0.png" alt="iOS için Runner’da bağlantı haritası, etkin oturumlar, ekipten gelen bir soru ve canlı terminal" width="100%" />
-</p>
-
 ## Topluluk
 
 - Sorular, iş akışları, hata bildirimleri ve katkı tartışmaları için [Runner Discord](https://discord.gg/6BrfZdHKNf) sunucusuna katılın.
 - Hatalar ve özellik istekleri: [GitHub Issues](https://github.com/yicheng47/runner/issues).
 - Açık kaynaklı projeleri tartışmak ve paylaşmak için bir topluluk sağladığı için [LINUX DO](https://linux.do) topluluğuna teşekkürler.
-- Kurulum yardımı, iş akışları ve geri bildirim için Runner WeChat grubuna katılmak üzere aşağıdaki QR kodunu tarayın. 2026-12-14 tarihinde güncellendi; grup QR kodlarının süresi 7 gün sonra dolar. Süresi dolmuşsa yenileyebilmem için [bir issue açın](https://github.com/yicheng47/runner/issues/new).
+- Kurulum yardımı, iş akışları ve geri bildirim için Runner WeChat grubuna katılmak üzere aşağıdaki QR kodunu tarayın. Kod 2026-12-22 tarihinde güncellendi ve 7 gün geçerlidir. Süresi dolmuşsa yenileyebilmem için [bir issue açın](https://github.com/yicheng47/runner/issues/new).
 
-<img src="assets/wechat_group_qr.png" alt="Runner 微信用户群二维码" width="200" />
+<img src="assets/wechat_group_qr.png" alt="Runner WeChat grubunun QR kodu" width="200" />
 
 ## Runner'ı Destekleyin
 

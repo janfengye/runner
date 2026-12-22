@@ -446,6 +446,9 @@ STARTED     2026-09-18T10:20:30Z
 STARTED BY  -
 LINKED TO   -
 
+GOAL
+Fixture goal
+
 HANDLE  ROLE   RUNTIME  STATUS   STATE  SESSION ID
 coder   coder  codex    stopped  idle   session-mission
 
@@ -454,7 +457,7 @@ QUESTION ID                 ASKER  PROMPT  CHOICES
 
 $ runner mission show mission-fixture --json
 exit 0
-{"mission":{"id":"mission-fixture","crew_id":"crew-fixture","project_id":"project-fixture","title":"Fixture mission","status":"completed","goal_override":"Fixture goal","cwd":"<ROOT>","started_at":"2026-09-18T10:20:30Z","stopped_at":"2026-09-18T10:20:30Z","pinned_at":null,"archived_at":null,"linked_chat":null},"phase":"ended","started_by":null,"crew":{"id":"crew-fixture","name":"Peer","system_prompt_addendum":"Fixture crew conventions","created_at":"2026-09-18T10:20:30Z","updated_at":"2026-09-18T10:20:30Z"},"sessions":[{"id":"session-mission","mission_id":"mission-fixture","role_id":"role-coder","slot_id":"slot-coder","cwd":"<ROOT>","status":"stopped","pid":null,"started_at":"2026-09-18T10:20:30Z","stopped_at":"2026-09-18T10:20:30Z","live_title":null,"handle":"coder","role_handle":"coder","runtime":"codex","agent_model":"fixture-model","agent_effort":"high","lead":false,"agent_session_key":null}],"latest_session_status_by_handle":{"coder":{"state":"idle","event_id":"01K5ZCJNP00000000000000003","ts":"2026-09-18T10:20:30Z","source":"fixture"}},"pending_asks":[{"question_id":"01K5ZCJNP00000000000000002","asker":"coder","prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder","event_id":"01K5ZCJNP00000000000000002","ts":"2026-09-18T10:20:30Z"}],"pending_ask_count":1,"live_session_count":0,"stopped_session_count":1,"crashed_session_count":0,"recent_warnings":[],"last_event_id":"01K5ZCJNP00000000000000003","last_event_offset":692,"skipped_event_count":0}
+{"mission":{"id":"mission-fixture","crew_id":"crew-fixture","project_id":"project-fixture","title":"Fixture mission","status":"completed","goal_override":"Fixture goal","cwd":"<ROOT>","started_at":"2026-09-18T10:20:30Z","stopped_at":"2026-09-18T10:20:30Z","pinned_at":null,"archived_at":null,"linked_chat":null},"phase":"ended","started_by":null,"crew":{"id":"crew-fixture","name":"Peer","system_prompt_addendum":"Fixture crew conventions","created_at":"2026-09-18T10:20:30Z","updated_at":"2026-09-18T10:20:30Z"},"sessions":[{"id":"session-mission","mission_id":"mission-fixture","role_id":"role-coder","slot_id":"slot-coder","cwd":"<ROOT>","status":"stopped","pid":null,"started_at":"2026-09-18T10:20:30Z","stopped_at":"2026-09-18T10:20:30Z","live_title":null,"handle":"coder","role_handle":"coder","runtime":"codex","agent_model":"fixture-model","agent_effort":"high","lead":false,"agent_session_key":null}],"latest_session_status_by_handle":{"coder":{"state":"idle","event_id":"01K5ZCJNP00000000000000003","ts":"2026-09-18T10:20:30Z","source":"fixture"}},"pending_asks":[{"question_id":"01K5ZCJNP00000000000000002","asker":"coder","prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder","event_id":"01K5ZCJNP00000000000000002","ts":"2026-09-18T10:20:30Z"}],"pending_ask_count":1,"live_session_count":0,"stopped_session_count":1,"crashed_session_count":0,"recent_warnings":[],"last_event_id":"01K5ZCJNP00000000000000003","last_event_offset":681,"skipped_event_count":0}
 
 $ runner mission start --crew Peer --title ship --goal ship --cwd not-a-directory
 exit 0
@@ -740,7 +743,7 @@ QUESTION ID                 ASKER  PROMPT  CHOICES
 
 $ runner mission show mission-running --json
 exit 0
-{"mission":{"id":"mission-running","crew_id":"crew-fixture","project_id":null,"title":"Active fixture","status":"running","goal_override":null,"cwd":"<ROOT>","started_at":"2026-09-18T10:20:30Z","stopped_at":null,"pinned_at":null,"archived_at":null,"linked_chat":{"session_id":"session-fixture","title":"Fixture chat","archived":false,"reports":false}},"phase":"needs_you","started_by":null,"crew":{"id":"crew-fixture","name":"Peer","system_prompt_addendum":"Fixture crew conventions","created_at":"2026-09-18T10:20:30Z","updated_at":"2026-09-18T10:20:30Z"},"sessions":[],"latest_session_status_by_handle":{},"pending_asks":[{"question_id":"01K5ZCJNP00000000000000002","asker":"coder","prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder","event_id":"01K5ZCJNP00000000000000002","ts":"2026-09-18T10:20:30Z"}],"pending_ask_count":1,"live_session_count":0,"stopped_session_count":0,"crashed_session_count":0,"recent_warnings":[],"last_event_id":"01K5ZCJNP00000000000000002","last_event_offset":250,"skipped_event_count":0}
+{"mission":{"id":"mission-running","crew_id":"crew-fixture","project_id":null,"title":"Active fixture","status":"running","goal_override":null,"cwd":"<ROOT>","started_at":"2026-09-18T10:20:30Z","stopped_at":null,"pinned_at":null,"archived_at":null,"linked_chat":{"session_id":"session-fixture","title":"Fixture chat","archived":false,"reports":false}},"phase":"needs_you","started_by":null,"crew":{"id":"crew-fixture","name":"Peer","system_prompt_addendum":"Fixture crew conventions","created_at":"2026-09-18T10:20:30Z","updated_at":"2026-09-18T10:20:30Z"},"sessions":[],"latest_session_status_by_handle":{},"pending_asks":[{"question_id":"01K5ZCJNP00000000000000002","asker":"coder","prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder","event_id":"01K5ZCJNP00000000000000002","ts":"2026-09-18T10:20:30Z"}],"pending_ask_count":1,"live_session_count":0,"stopped_session_count":0,"crashed_session_count":0,"recent_warnings":[],"last_event_id":"01K5ZCJNP00000000000000002","last_event_offset":239,"skipped_event_count":0}
 
 $ runner mission list --linked-here
 exit 2
@@ -755,12 +758,12 @@ runner mission list --linked-here is for a Runner chat; outside one, use runner 
 $ runner mission feed mission-fixture --oldest-first
 exit 0
 10:20:30  reviewer -> coder  message  Ready for review Checks passed
-10:20:30  coder -> all  human_question  Ship?
-next_offset  692
+10:20:30  coder -> all  ask  Ship?
+next_offset  681
 
 $ runner mission feed mission-fixture --oldest-first --json
 exit 0
-{"mission_id":"mission-fixture","events":[{"next_offset":221,"event":{"id":"01K5ZCJNP00000000000000001","ts":"2026-09-18T10:20:30Z","crew_id":"crew-fixture","mission_id":"mission-fixture","kind":"message","from":"reviewer","to":"coder","payload":{"text":"Ready for review\nChecks passed"}}},{"next_offset":471,"event":{"id":"01K5ZCJNP00000000000000002","ts":"2026-09-18T10:20:30Z","crew_id":"crew-fixture","mission_id":"mission-fixture","kind":"signal","from":"coder","to":null,"type":"human_question","payload":{"prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder"}}},{"next_offset":692,"event":{"id":"01K5ZCJNP00000000000000003","ts":"2026-09-18T10:20:30Z","crew_id":"crew-fixture","mission_id":"mission-fixture","kind":"signal","from":"coder","to":null,"type":"session_status","payload":{"state":"idle","source":"fixture"}}}],"next_offset":692,"skipped":[]}
+{"mission_id":"mission-fixture","events":[{"next_offset":221,"event":{"id":"01K5ZCJNP00000000000000001","ts":"2026-09-18T10:20:30Z","crew_id":"crew-fixture","mission_id":"mission-fixture","kind":"message","from":"reviewer","to":"coder","payload":{"text":"Ready for review\nChecks passed"}}},{"next_offset":460,"event":{"id":"01K5ZCJNP00000000000000002","ts":"2026-09-18T10:20:30Z","crew_id":"crew-fixture","mission_id":"mission-fixture","kind":"signal","from":"coder","to":null,"type":"ask","payload":{"prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder"}}},{"next_offset":681,"event":{"id":"01K5ZCJNP00000000000000003","ts":"2026-09-18T10:20:30Z","crew_id":"crew-fixture","mission_id":"mission-fixture","kind":"signal","from":"coder","to":null,"type":"session_status","payload":{"state":"idle","source":"fixture"}}}],"next_offset":681,"skipped":[]}
 
 $ runner mission wait mission-fixture
 exit 12
@@ -775,6 +778,9 @@ STARTED     2026-09-18T10:20:30Z
 STARTED BY  -
 LINKED TO   -
 
+GOAL
+Fixture goal
+
 HANDLE  ROLE   RUNTIME  STATUS   STATE  SESSION ID
 coder   coder  codex    stopped  idle   session-mission
 
@@ -783,7 +789,7 @@ QUESTION ID                 ASKER  PROMPT  CHOICES
 
 $ runner mission wait mission-fixture --json
 exit 12
-{"mission":{"id":"mission-fixture","crew_id":"crew-fixture","project_id":"project-fixture","title":"Fixture mission","status":"completed","goal_override":"Fixture goal","cwd":"<ROOT>","started_at":"2026-09-18T10:20:30Z","stopped_at":"2026-09-18T10:20:30Z","pinned_at":null,"archived_at":null,"linked_chat":null},"phase":"ended","started_by":null,"crew":{"id":"crew-fixture","name":"Peer","system_prompt_addendum":"Fixture crew conventions","created_at":"2026-09-18T10:20:30Z","updated_at":"2026-09-18T10:20:30Z"},"sessions":[{"id":"session-mission","mission_id":"mission-fixture","role_id":"role-coder","slot_id":"slot-coder","cwd":"<ROOT>","status":"stopped","pid":null,"started_at":"2026-09-18T10:20:30Z","stopped_at":"2026-09-18T10:20:30Z","live_title":null,"handle":"coder","role_handle":"coder","runtime":"codex","agent_model":"fixture-model","agent_effort":"high","lead":false,"agent_session_key":null}],"latest_session_status_by_handle":{"coder":{"state":"idle","event_id":"01K5ZCJNP00000000000000003","ts":"2026-09-18T10:20:30Z","source":"fixture"}},"pending_asks":[{"question_id":"01K5ZCJNP00000000000000002","asker":"coder","prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder","event_id":"01K5ZCJNP00000000000000002","ts":"2026-09-18T10:20:30Z"}],"pending_ask_count":1,"live_session_count":0,"stopped_session_count":1,"crashed_session_count":0,"recent_warnings":[],"last_event_id":"01K5ZCJNP00000000000000003","last_event_offset":692,"skipped_event_count":0}
+{"mission":{"id":"mission-fixture","crew_id":"crew-fixture","project_id":"project-fixture","title":"Fixture mission","status":"completed","goal_override":"Fixture goal","cwd":"<ROOT>","started_at":"2026-09-18T10:20:30Z","stopped_at":"2026-09-18T10:20:30Z","pinned_at":null,"archived_at":null,"linked_chat":null},"phase":"ended","started_by":null,"crew":{"id":"crew-fixture","name":"Peer","system_prompt_addendum":"Fixture crew conventions","created_at":"2026-09-18T10:20:30Z","updated_at":"2026-09-18T10:20:30Z"},"sessions":[{"id":"session-mission","mission_id":"mission-fixture","role_id":"role-coder","slot_id":"slot-coder","cwd":"<ROOT>","status":"stopped","pid":null,"started_at":"2026-09-18T10:20:30Z","stopped_at":"2026-09-18T10:20:30Z","live_title":null,"handle":"coder","role_handle":"coder","runtime":"codex","agent_model":"fixture-model","agent_effort":"high","lead":false,"agent_session_key":null}],"latest_session_status_by_handle":{"coder":{"state":"idle","event_id":"01K5ZCJNP00000000000000003","ts":"2026-09-18T10:20:30Z","source":"fixture"}},"pending_asks":[{"question_id":"01K5ZCJNP00000000000000002","asker":"coder","prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder","event_id":"01K5ZCJNP00000000000000002","ts":"2026-09-18T10:20:30Z"}],"pending_ask_count":1,"live_session_count":0,"stopped_session_count":1,"crashed_session_count":0,"recent_warnings":[],"last_event_id":"01K5ZCJNP00000000000000003","last_event_offset":681,"skipped_event_count":0}
 
 $ runner mission wait mission-running
 exit 10
@@ -803,7 +809,7 @@ QUESTION ID                 ASKER  PROMPT  CHOICES
 
 $ runner mission wait mission-running --json
 exit 10
-{"mission":{"id":"mission-running","crew_id":"crew-fixture","project_id":null,"title":"Active fixture","status":"running","goal_override":null,"cwd":"<ROOT>","started_at":"2026-09-18T10:20:30Z","stopped_at":null,"pinned_at":null,"archived_at":null,"linked_chat":null},"phase":"needs_you","started_by":null,"crew":{"id":"crew-fixture","name":"Peer","system_prompt_addendum":"Fixture crew conventions","created_at":"2026-09-18T10:20:30Z","updated_at":"2026-09-18T10:20:30Z"},"sessions":[],"latest_session_status_by_handle":{},"pending_asks":[{"question_id":"01K5ZCJNP00000000000000002","asker":"coder","prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder","event_id":"01K5ZCJNP00000000000000002","ts":"2026-09-18T10:20:30Z"}],"pending_ask_count":1,"live_session_count":0,"stopped_session_count":0,"crashed_session_count":0,"recent_warnings":[],"last_event_id":"01K5ZCJNP00000000000000002","last_event_offset":250,"skipped_event_count":0}
+{"mission":{"id":"mission-running","crew_id":"crew-fixture","project_id":null,"title":"Active fixture","status":"running","goal_override":null,"cwd":"<ROOT>","started_at":"2026-09-18T10:20:30Z","stopped_at":null,"pinned_at":null,"archived_at":null,"linked_chat":null},"phase":"needs_you","started_by":null,"crew":{"id":"crew-fixture","name":"Peer","system_prompt_addendum":"Fixture crew conventions","created_at":"2026-09-18T10:20:30Z","updated_at":"2026-09-18T10:20:30Z"},"sessions":[],"latest_session_status_by_handle":{},"pending_asks":[{"question_id":"01K5ZCJNP00000000000000002","asker":"coder","prompt":"Ship?","choices":["yes","no"],"on_behalf_of":"coder","event_id":"01K5ZCJNP00000000000000002","ts":"2026-09-18T10:20:30Z"}],"pending_ask_count":1,"live_session_count":0,"stopped_session_count":0,"crashed_session_count":0,"recent_warnings":[],"last_event_id":"01K5ZCJNP00000000000000002","last_event_offset":239,"skipped_event_count":0}
 
 $ runner mission answer mission-fixture 01K5ZCJNP00000000000000002 yes
 exit 1
@@ -815,44 +821,64 @@ exit 1
 [stderr]
 mission mission-fixture is not running (status = Completed); cannot post signals
 
-$ runner chat start coder --cwd not-a-directory
+$ runner session start coder --cwd not-a-directory
 exit 1
 [stderr]
 session_start_direct: working directory does not exist: <ROOT>/not-a-directory
 
-$ runner chat start coder --cwd not-a-directory --json
+$ runner session start coder --cwd not-a-directory --json
 exit 1
 [stderr]
 session_start_direct: working directory does not exist: <ROOT>/not-a-directory
 
-$ runner chat start --runtime codex --cwd not-a-directory
+$ runner session start --runtime codex --cwd not-a-directory
 exit 1
 [stderr]
 session_start_runtime: Codex executable was not found. Open Settings → Agents to refresh discovery or set an override.
 
-$ runner chat start --runtime codex --cwd not-a-directory --json
+$ runner session start --runtime codex --cwd not-a-directory --json
 exit 1
 [stderr]
 session_start_runtime: Codex executable was not found. Open Settings → Agents to refresh discovery or set an override.
+
+$ runner session start --shell --cwd not-a-directory
+exit 1
+[stderr]
+session_start_shell: working directory does not exist: <ROOT>/not-a-directory
+
+$ runner session start --shell --cwd not-a-directory --json
+exit 1
+[stderr]
+session_start_shell: working directory does not exist: <ROOT>/not-a-directory
 
 $ runner session list
 exit 0
-ID               RUNTIME  ROLE   TITLE         STATUS   ACTIVITY     CWD
-session-fixture  codex    coder  Fixture chat  stopped  unavailable  <ROOT>/not-a-directory
+ID               STATUS   KIND    TITLE         RUNTIME  PROJECT          TAB / MISSION
+session-fixture  stopped  chat    Fixture chat  codex    project-fixture  node-chat
+session-mission  stopped  member  coder         codex    project-fixture  mission-fixture
 
 $ runner session list --json
 exit 0
-[{"session_id":"session-fixture","project_id":"project-fixture","role_id":"role-coder","handle":"coder","agent_runtime":"codex","agent_command":"missing-fixture-agent","agent_model":"fixture-model","agent_effort":"high","display_name":"Coder","status":"stopped","title":"Fixture chat","live_title":null,"cwd":"<ROOT>/not-a-directory","started_at":"2026-09-18T10:20:30Z","stopped_at":"2026-09-18T10:20:30Z","resumable":false,"native_fork":true,"forkable":false,"agent_session_key":null,"pinned":false,"archived_at":null,"activity":"unavailable"}]
+[{"session_id":"session-fixture","status":"stopped","activity":null,"kind":"chat","title":"Fixture chat","runtime":"codex","role_handle":"coder","cwd":"<ROOT>/not-a-directory","project_id":"project-fixture","tab_id":"node-chat","pane_id":"p1","mission_id":null,"handle":null,"pinned":false},{"session_id":"session-mission","status":"stopped","activity":null,"kind":"member","title":null,"runtime":"codex","role_handle":"coder","cwd":"<ROOT>","project_id":"project-fixture","tab_id":null,"pane_id":null,"mission_id":"mission-fixture","handle":"coder","pinned":false}]
 
 $ runner session list --project Runner
 exit 0
-ID               STATUS   KIND    TITLE         PROJECT          TAB / MISSION
-session-fixture  stopped  chat    Fixture chat  project-fixture  node-chat
-session-mission  stopped  member  coder         project-fixture  mission-fixture
+ID               STATUS   KIND    TITLE         RUNTIME  PROJECT          TAB / MISSION
+session-fixture  stopped  chat    Fixture chat  codex    project-fixture  node-chat
+session-mission  stopped  member  coder         codex    project-fixture  mission-fixture
 
 $ runner session list --project Runner --json
 exit 0
-[{"session_id":"session-fixture","status":"stopped","kind":"chat","title":"Fixture chat","runtime":"codex","project_id":"project-fixture","tab_id":"node-chat","pane_id":"p1","mission_id":null,"handle":null},{"session_id":"session-mission","status":"stopped","kind":"member","title":null,"runtime":"codex","project_id":"project-fixture","tab_id":null,"pane_id":null,"mission_id":"mission-fixture","handle":"coder"}]
+[{"session_id":"session-fixture","status":"stopped","activity":null,"kind":"chat","title":"Fixture chat","runtime":"codex","role_handle":"coder","cwd":"<ROOT>/not-a-directory","project_id":"project-fixture","tab_id":"node-chat","pane_id":"p1","mission_id":null,"handle":null,"pinned":false},{"session_id":"session-mission","status":"stopped","activity":null,"kind":"member","title":null,"runtime":"codex","role_handle":"coder","cwd":"<ROOT>","project_id":"project-fixture","tab_id":null,"pane_id":null,"mission_id":"mission-fixture","handle":"coder","pinned":false}]
+
+$ runner session list --archived
+exit 0
+ID                          STATUS   KIND  TITLE          RUNTIME  PROJECT          TAB / MISSION
+01K5ZCJNP00000000000000011  stopped  chat  Archived chat  codex    project-fixture  -
+
+$ runner session list --archived --json
+exit 0
+[{"session_id":"01K5ZCJNP00000000000000011","status":"stopped","activity":null,"kind":"chat","title":"Archived chat","runtime":"codex","role_handle":"coder","cwd":"<ROOT>","project_id":"project-fixture","tab_id":null,"pane_id":null,"mission_id":null,"handle":null,"pinned":false}]
 
 $ runner session capture session-fixture
 exit 2
@@ -886,28 +912,28 @@ session session-fixture is not live (stopped)
 
 $ runner session show session-fixture
 exit 0
-ID            session-fixture
-MISSION       -
-PROJECT       Runner
-RUNTIME       codex
-ROLE          coder
-COMMAND       missing-fixture-agent
-MODEL         fixture-model
-EFFORT        high
-SPEED         fast
-ROW STATUS    stopped
-LIFECYCLE     starting
-ACTIVITY      unavailable
-RAW ACTIVITY  -
-SOURCE        unavailable
-OUTCOME       -
-DETAIL        -
-WAITS         0
-CWD           <ROOT>/not-a-directory
+ID       session-fixture
+KIND     chat
+TITLE    Fixture chat
+MISSION  -
+PROJECT  Runner
+TAB      node-chat
+RUNTIME  codex
+ROLE     coder
+COMMAND  missing-fixture-agent
+MODEL    fixture-model
+EFFORT   high
+SPEED    fast
+STATUS   stopped
+SOURCE   unavailable
+OUTCOME  -
+DETAIL   -
+WAITS    0
+CWD      <ROOT>/not-a-directory
 
 $ runner session show session-fixture --json
 exit 0
-{"session_id":"session-fixture","project_id":"project-fixture","role_id":"role-coder","handle":"coder","agent_runtime":"codex","agent_command":"missing-fixture-agent","agent_model":"fixture-model","agent_effort":"high","display_name":"Coder","status":"stopped","title":"Fixture chat","live_title":null,"cwd":"<ROOT>/not-a-directory","started_at":"2026-09-18T10:20:30Z","stopped_at":"2026-09-18T10:20:30Z","resumable":false,"native_fork":true,"forkable":false,"agent_session_key":null,"pinned":false,"archived_at":null,"project_name":"Runner","agent_speed":"fast","agent_status":{"lifecycle":"starting","observation":{"activity":"unavailable","source":"unavailable","outcome":null,"interactions":[],"detail":null},"exit_code":null,"error_since":null,"failed_since":null,"unread_since":null},"activity":null}
+{"session_id":"session-fixture","kind":"chat","title":"Fixture chat","live_title":null,"runtime":"codex","command":"missing-fixture-agent","role_handle":"coder","model":"fixture-model","effort":"high","speed":"fast","execution_target":{"type":"native"},"project_id":"project-fixture","project_name":"Runner","mission_id":null,"handle":null,"tab_id":"node-chat","pane_id":"p1","pinned":false,"archived_at":null,"resumable":false,"forkable":false,"agent_session_key":null,"cwd":"<ROOT>/not-a-directory","status":"stopped","lifecycle":"stopped","activity":null,"agent_status":{"lifecycle":"stopped","observation":{"activity":"unavailable","source":"unavailable","outcome":null,"interactions":[],"detail":null},"exit_code":null,"error_since":null,"failed_since":null,"unread_since":null},"live_cwd":null,"has_foreground_process":null}
 
 $ runner session stop session-fixture
 exit 0
@@ -932,6 +958,48 @@ Archived session session-fixture and 1 linked mission (mission-running)
 $ runner session archive --with-missions session-fixture --json
 exit 0
 {"session_id":"session-fixture","archived_mission_ids":["mission-running"]}
+
+$ runner session unarchive 01K5ZCJNP00000000000000011
+exit 0
+Unarchived session 01K5ZCJNP00000000000000011
+
+$ runner session unarchive 01K5ZCJNP00000000000000011 --json
+exit 0
+{"session_id":"01K5ZCJNP00000000000000011"}
+
+$ runner session rename session-fixture 'Renamed chat'
+exit 0
+Renamed session session-fixture
+
+$ runner session rename session-fixture 'Renamed chat' --json
+exit 0
+{"session_id":"session-fixture","title":"Renamed chat"}
+
+$ runner session pin session-fixture
+exit 0
+Pinned session session-fixture
+
+$ runner session pin session-fixture --json
+exit 0
+{"session_id":"session-fixture","pinned":true}
+
+$ runner session unpin session-fixture
+exit 0
+Unpinned session session-fixture
+
+$ runner session unpin session-fixture --json
+exit 0
+{"session_id":"session-fixture","pinned":false}
+
+$ runner session fork session-fixture
+exit 1
+[stderr]
+session session-fixture is not forkable yet (no captured conversation key)
+
+$ runner session fork session-fixture --json
+exit 1
+[stderr]
+session session-fixture is not forkable yet (no captured conversation key)
 
 $ runner session resume session-fixture
 exit 1
@@ -972,16 +1040,6 @@ $ runner msg read --json
 exit 2
 [stderr]
 runner msg read is available only inside a mission; use runner mission feed <mission>
-
-$ runner signal ask_lead --mission mission-fixture --as coder --payload '{"question":"Review?"}'
-exit 2
-[stderr]
-message a member with `runner msg post --to <handle>`, or ask the person with `runner ask`
-
-$ runner signal ask_lead --mission mission-fixture --as coder --payload '{"question":"Review?"}' --json
-exit 2
-[stderr]
-message a member with `runner msg post --to <handle>`, or ask the person with `runner ask`
 
 $ runner ask 'Review?' --mission mission-fixture --as coder
 exit 1
@@ -1032,23 +1090,13 @@ $ runner msg post Hello --mission mission-running --json
 exit 0
 {"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-running","kind":"message","from":"human","to":null,"payload":{"text":"Hello"}}
 
-$ runner signal ask_lead --mission mission-running --as coder --payload '{"question":"Review?"}'
-exit 2
-[stderr]
-message a member with `runner msg post --to <handle>`, or ask the person with `runner ask`
-
-$ runner signal ask_lead --mission mission-running --as coder --payload '{"question":"Review?"}' --json
-exit 2
-[stderr]
-message a member with `runner msg post --to <handle>`, or ask the person with `runner ask`
-
 $ runner ask 'Review?' --mission mission-running --as coder
 exit 0
 Posted question <ULID_1>
 
 $ runner ask 'Review?' --mission mission-running --as coder --json
 exit 0
-{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-running","kind":"signal","from":"coder","to":null,"type":"ask_human","payload":{"prompt":"Review?","choices":[]}}
+{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-running","kind":"signal","from":"coder","to":null,"type":"ask","payload":{"prompt":"Review?","choices":[]}}
 
 $ runner ask --human 'Ship?' --choices 'yes,no' --mission mission-running --as coder
 exit 0
@@ -1056,7 +1104,41 @@ Posted question <ULID_1>
 
 $ runner ask --human 'Ship?' --choices 'yes,no' --mission mission-running --as coder --json
 exit 0
-{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-running","kind":"signal","from":"coder","to":null,"type":"ask_human","payload":{"prompt":"Ship?","choices":["yes","no"]}}
+{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-running","kind":"signal","from":"coder","to":null,"type":"ask","payload":{"prompt":"Ship?","choices":["yes","no"]}}
+
+$ runner mission dismiss-question mission-running 01K5ZCJNP00000000000000002
+exit 0
+Dismissed question <ULID_1>
+
+$ runner mission dismiss-question mission-running 01K5ZCJNP00000000000000002 --json
+exit 0
+{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-running","kind":"signal","from":"human","to":null,"type":"dismiss_question","payload":{"question_id":"01K5ZCJNP00000000000000002"}}
+
+$ runner mission reopen-question mission-running 01K5ZCJNP00000000000000002
+exit 1
+[stderr]
+reopen_question: question is not dismissed
+
+$ runner mission reopen-question mission-running 01K5ZCJNP00000000000000002 --json
+exit 1
+[stderr]
+reopen_question: question is not dismissed
+
+$ runner ask --mission mission-running --as coder --withdraw 01K5ZCJNP00000000000000002 --reason Done
+exit 0
+Withdrew question <ULID_1>
+
+$ runner ask --mission mission-running --as coder --withdraw 01K5ZCJNP00000000000000002 --reason Done --json
+exit 0
+{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-running","kind":"signal","from":"coder","to":null,"type":"withdraw_question","payload":{"question_id":"01K5ZCJNP00000000000000002","reason":"Done"}}
+
+$ runner ask 'Which build?' --mission mission-running --as coder --replaces 01K5ZCJNP00000000000000002 --reason Revised
+exit 0
+Posted question <ULID_1>
+
+$ runner ask 'Which build?' --mission mission-running --as coder --replaces 01K5ZCJNP00000000000000002 --reason Revised --json
+exit 0
+{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-running","kind":"signal","from":"coder","to":null,"type":"ask","payload":{"prompt":"Which build?","choices":[],"replaces":"01K5ZCJNP00000000000000002","reason":"Revised"}}
 
 $ runner mission answer mission-running 01K5ZCJNP00000000000000002 yes
 exit 0
@@ -1064,7 +1146,7 @@ Answered question <ULID_1>
 
 $ runner mission answer mission-running 01K5ZCJNP00000000000000002 yes --json
 exit 0
-{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-running","kind":"signal","from":"human","to":null,"type":"human_response","payload":{"question_id":"01K5ZCJNP00000000000000002","choice":"yes","delivery":"inbox"}}
+{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-running","kind":"signal","from":"human","to":null,"type":"respond","payload":{"question_id":"01K5ZCJNP00000000000000002","choice":"yes","delivery":"inbox"}}
 
 $ runner mission answer mission-running 01K5ZCJNP00000000000000002 yes --note 'Only on Friday'
 exit 0
@@ -1072,7 +1154,7 @@ Answered question <ULID_1>
 
 $ runner mission answer mission-running 01K5ZCJNP00000000000000002 yes --note 'Only on Friday' --json
 exit 0
-{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-running","kind":"signal","from":"human","to":null,"type":"human_response","payload":{"question_id":"01K5ZCJNP00000000000000002","choice":"yes","note":"Only on Friday","delivery":"inbox"}}
+{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-running","kind":"signal","from":"human","to":null,"type":"respond","payload":{"question_id":"01K5ZCJNP00000000000000002","choice":"yes","note":"Only on Friday","delivery":"inbox"}}
 
 $ runner mission answer mission-running 01K5ZCJNP00000000000000002 yes --note '  '
 exit 2
@@ -1144,32 +1226,22 @@ exit 1
 [stderr]
 @ghost is not in the mission roster
 
-$ runner signal ask_lead --mission mission-fixture --as ghost
-exit 2
-[stderr]
-message a member with `runner msg post --to <handle>`, or ask the person with `runner ask`
-
-$ runner signal ask_lead --mission mission-fixture --as ghost --json
-exit 2
-[stderr]
-message a member with `runner msg post --to <handle>`, or ask the person with `runner ask`
-
 $ runner mission feed mission-fixture --since 0 --limit 1
 exit 0
-next_offset  692
+next_offset  681
 
 $ runner mission feed mission-fixture --since 0 --limit 1 --json
 exit 0
-{"mission_id":"mission-fixture","events":[{"next_offset":692,"event":{"id":"01K5ZCJNP00000000000000003","ts":"2026-09-18T10:20:30Z","crew_id":"crew-fixture","mission_id":"mission-fixture","kind":"signal","from":"coder","to":null,"type":"session_status","payload":{"state":"idle","source":"fixture"}}}],"next_offset":692,"skipped":[]}
+{"mission_id":"mission-fixture","events":[{"next_offset":681,"event":{"id":"01K5ZCJNP00000000000000003","ts":"2026-09-18T10:20:30Z","crew_id":"crew-fixture","mission_id":"mission-fixture","kind":"signal","from":"coder","to":null,"type":"session_status","payload":{"state":"idle","source":"fixture"}}}],"next_offset":681,"skipped":[]}
 
 $ runner mission feed mission-fixture --types message --from reviewer
 exit 0
 10:20:30  reviewer -> coder  message  Ready for review Checks passed
-next_offset  692
+next_offset  681
 
 $ runner mission feed mission-fixture --types message --from reviewer --json
 exit 0
-{"mission_id":"mission-fixture","events":[{"next_offset":221,"event":{"id":"01K5ZCJNP00000000000000001","ts":"2026-09-18T10:20:30Z","crew_id":"crew-fixture","mission_id":"mission-fixture","kind":"message","from":"reviewer","to":"coder","payload":{"text":"Ready for review\nChecks passed"}}}],"next_offset":692,"skipped":[]}
+{"mission_id":"mission-fixture","events":[{"next_offset":221,"event":{"id":"01K5ZCJNP00000000000000001","ts":"2026-09-18T10:20:30Z","crew_id":"crew-fixture","mission_id":"mission-fixture","kind":"message","from":"reviewer","to":"coder","payload":{"text":"Ready for review\nChecks passed"}}}],"next_offset":681,"skipped":[]}
 
 $ runner mission move mission-fixture --project Runner
 exit 0
@@ -1215,16 +1287,6 @@ exit 2
 [stderr]
 runner mission move requires exactly one of --project or --unfile
 
-$ runner signal unknown --mission mission-fixture
-exit 2
-[stderr]
-runner signal: unknown type "unknown"
-
-$ runner signal unknown --mission mission-fixture --json
-exit 2
-[stderr]
-runner signal: unknown type "unknown"
-
 # context: inside mission
 $ runner mission add-role mission-running reviewer
 exit 2
@@ -1250,6 +1312,30 @@ exit 2
 runner mission remove-role is for the person; ask the person to remove a role
 
 # context: inside mission
+$ runner mission link mission-fixture --chat session-fixture
+exit 2
+[stderr]
+runner mission link is for the person or an external operator; ask the person to link a mission
+
+# context: inside mission
+$ runner mission link mission-fixture --chat session-fixture --json
+exit 2
+[stderr]
+runner mission link is for the person or an external operator; ask the person to link a mission
+
+# context: inside mission
+$ runner session start coder
+exit 2
+[stderr]
+runner session start is for the person or an external operator; ask the person to start a session
+
+# context: inside mission
+$ runner session start coder --json
+exit 2
+[stderr]
+runner session start is for the person or an external operator; ask the person to start a session
+
+# context: inside mission
 $ runner msg read
 exit 0
 [2026-09-18T10:20:30+00:00] @reviewer -> @coder: Ready for review
@@ -1272,32 +1358,24 @@ $ runner msg post 'Direct message' --to reviewer --json
 exit 0
 
 # context: inside mission
-$ runner signal ask_lead --payload '{"question":"Review?"}'
-exit 2
-[stderr]
-runner signal: message a member with `runner msg post --to <handle>`, or ask the person with `runner ask`
-
-# context: inside mission
-$ runner signal ask_lead --payload '{"question":"Review?"}' --json
-exit 2
-[stderr]
-runner signal: message a member with `runner msg post --to <handle>`, or ask the person with `runner ask`
-
-# context: inside mission
 $ runner ask 'Review?'
 exit 0
+Posted question <ULID_1>
 
 # context: inside mission
 $ runner ask 'Review?' --json
 exit 0
+{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-fixture","kind":"signal","from":"coder","to":null,"type":"ask","payload":{"prompt":"Review?","choices":[]}}
 
 # context: inside mission
 $ runner ask --human 'Ship?' --choices 'yes,no'
 exit 0
+Posted question <ULID_1>
 
 # context: inside mission
 $ runner ask --human 'Ship?' --choices 'yes,no' --json
 exit 0
+{"id":"<ULID_1>","ts":"<TIMESTAMP>","crew_id":"crew-fixture","mission_id":"mission-fixture","kind":"signal","from":"coder","to":null,"type":"ask","payload":{"prompt":"Ship?","choices":["yes","no"]}}
 
 # context: not running
 $ runner status
@@ -1371,15 +1449,17 @@ runner — operate Runner from a shell or a mission session
 USAGE
   runner status
   runner daemon status|stop
+  runner remote computers|pair|forget|overview|login|logout|status|pin|devices|revoke|reset-identity
   runner project list|show|create|update|rename|delete
+  runner worktree create|list|remove
   runner role list|show|create|update|delete|export|import
   runner crew list|show|create|update|delete|add|set|remove|order|export|import
-  runner mission list|show|start|stop|resume|archive|unarchive|rename|pin|unpin|move|link|unlink|feed|wait|answer
-  runner chat start
-  runner session list|capture|send|send-key|show|stop|archive|resume|restart
+  runner mission list|show|start|add-role|remove-role|stop|resume|archive|unarchive|rename|pin|unpin|move|link|unlink|feed|wait|answer|dismiss-question|reopen-question
+  runner session start|list|show|capture|send|send-key|stop|resume|restart|archive|unarchive|rename|pin|unpin|fork
   runner msg post|read
-  runner signal <type>
   runner ask <question> | runner ask --human <prompt> --choices <a,b,...>
+  runner ask --withdraw <id> --reason <text>
+  runner ask <question> --replaces <id> --reason <text>
   runner call <tool> [<json>]
 
 OUTPUT
@@ -1387,14 +1467,10 @@ OUTPUT
   -q       print only result ids
 
 CONTEXT
-  Inside a mission, msg post/read, signal, and ask apply only to the caller's own mission
+  Inside a mission, msg post/read and ask apply only to the caller's own mission
   and use the event log directly; --mission naming another mission is refused.
   msg read optionally queries the existing daemon for a read cursor; offline reads still work.
   Outside, mission-scoped writes require --mission; --as names a roster handle.
-
-RESERVED FOR #562
-  spawn, ps, wait, stop <handle>, done
-
 
 # context: not running
 $ runner help agents
@@ -1408,11 +1484,9 @@ DISCOVER
   runner role --help
   runner crew --help
   runner mission --help
-  runner chat --help
   runner session --help
   runner daemon --help
   runner msg --help
-  runner signal --help
   runner ask --help
   runner call --help
   runner help
@@ -1435,12 +1509,24 @@ REFERENCES
   chat started inside a bound project's directory belongs to it. --project overrides and can
   be combined with --cwd. Run runner session show (no argument) for the current session's live project.
 
-FINDING AND CAPTURING SESSIONS
-  Without filters, runner session list lists recent direct chats. Add --live, --project, --mission,
-  --tab (or --tab here from a direct chat in one saved tab), or --search to filter unarchived
-  direct chats, shells and mission members visible to you (combined with AND).
-  Outside a mission you can list and capture eligible local sessions across projects. Inside a
-  mission you can list and capture only your own mission's active members and drawer shells.
+STARTING, FINDING, AND MANAGING SESSIONS
+  Start a direct chat or standalone terminal tab with:
+    runner session start (<role> | --runtime <rt> | --shell)
+      [--model <m>] [--effort <e>] [--speed <inherit|standard|fast>]
+      [--project <p>] [--cwd <dir>] [--worktree <branch> [--base <ref>]]
+      [--target <native|wsl>] [--prompt <text> | --prompt-file <path|->]
+  --runtime shell is equivalent to --shell (agent-only flags are refused).
+  runner session list lists all unarchived sessions visible to you (direct chats, shells, and
+  mission members) with one consistent schema and supports --live, --kind chat|member|shell,
+  --project, --mission, --tab (or --tab here from a direct chat in one saved tab), --search,
+  and --archived (archived direct chats, outside a mission only).
+  Manage sessions with runner session show [session], stop, resume, restart, archive [--with-missions],
+  unarchive, rename, pin, unpin, and fork [--title <title>].
+  Outside a mission you can inspect, start, and manage eligible local sessions across projects
+  (stopping a shell closes its pane—and its tab when it is the last pane). Inside a mission you can list, show, and capture
+  only your own mission's active members and drawer shells, and stop or write only to your own
+  mission's drawer shells; starting, resuming, restarting, archiving, unarchiving, renaming,
+  pinning, forking, and mission link belong to the person or an external operator.
   Use runner session capture <session> [--history <rows>] [--lines <rows>]
     [--format plain|vt|html] [--trim] [--unwrap] [--json]
   to read one bounded snapshot of a live local terminal's active screen (capped at 8 MiB; -q is
@@ -1539,8 +1625,14 @@ OUTSIDE RUNNER
 
 IDENTITY
   Inside a mission, mission commands carry the caller's own handle.
-  Inside a mission, msg post, signal, and ask apply only to your own mission; passing --mission
+  Inside a mission, msg post and ask apply only to your own mission; passing --mission
   for another mission is refused — ask the person instead.
+  Only callers outside a mission can use runner mission answer, dismiss-question or
+  reopen-question. Use the ask event ID from mission show. Dismiss and reopen only at
+  the person's request. Neither sends a reply.
+  Keep the ID printed by runner ask. Withdraw an obsolete question with
+  runner ask --withdraw <id> --reason <text> or replace it with
+  runner ask <question> --replaces <id> --reason <text>.
   Outside a mission, --as <handle> names a roster slot and is refused if that handle is not in the roster.
   Outside a mission with no --as, the caller is the person at the app.
   Do not use --as to speak as another agent's slot; it exists for a slot you hold.
@@ -1635,10 +1727,8 @@ Commands:
   role      Manage reusable agent roles
   crew      Manage crews and their slots
   mission   Manage crew missions
-  chat      Start direct chats
-  session   Inspect and manage sessions
+  session   Start, inspect, and manage sessions
   msg       Post to or read a mission log
-  signal    Emit a typed signal
   ask       Ask the person at the app
   call      Call any registered socket tool
   help      Print the command reference
@@ -1926,39 +2016,26 @@ Manage crew missions
 Usage: runner mission [OPTIONS] <COMMAND>
 
 Commands:
-  list         List active missions
-  show         Show an operational mission snapshot
-  start        Start a mission
-  add-role     Add a configured worker role to a running mission (person only)
-  remove-role  Remove a worker from a running mission (person only)
-  stop         Stop a running mission
-  resume       Resume every stopped session in a mission
-  archive      Archive a mission
-  unarchive    Restore an archived mission to active lists
-  rename       Rename a mission
-  pin          Pin a mission
-  unpin        Unpin a mission
-  move         Move a mission into a project or unfile it
-  link         Link a mission to a chat, which Runner then tells when it needs you, fails or settles
-  unlink       Remove a mission's link to its chat
-  feed         Print a window from the mission event feed
-  wait         Block until a mission settles, needs you, fails, is interrupted, or ends
-  answer       Answer a pending person question
-
-Options:
-      --json  Print the tool result as exact JSON
-  -q          Print only result IDs
-  -h, --help  Print help
-
-# context: not running
-$ runner chat --help
-exit 0
-Start direct chats
-
-Usage: runner chat [OPTIONS] <COMMAND>
-
-Commands:
-  start  Start a role-backed or runtime-only direct chat
+  list              List active missions
+  show              Show an operational mission snapshot
+  start             Start a mission
+  add-role          Add a configured worker role to a running mission (person only)
+  remove-role       Remove a worker from a running mission (person only)
+  stop              Stop a running mission
+  resume            Resume every stopped session in a mission
+  archive           Archive a mission
+  unarchive         Restore an archived mission to active lists
+  rename            Rename a mission
+  pin               Pin a mission
+  unpin             Unpin a mission
+  move              Move a mission into a project or unfile it
+  link              Link a mission to a chat, which Runner then tells when it needs you, fails or settles
+  unlink            Remove a mission's link to its chat
+  feed              Print a window from the mission event feed
+  wait              Block until a mission settles, needs you, fails, is interrupted, or ends
+  dismiss-question  Dismiss a pending question without replying (person only)
+  reopen-question   Restore a dismissed question (person only)
+  answer            Answer a pending person question
 
 Options:
       --json  Print the tool result as exact JSON
@@ -1968,20 +2045,26 @@ Options:
 # context: not running
 $ runner session --help
 exit 0
-Inspect and manage sessions
+Start, inspect, and manage sessions
 
 Usage: runner session [OPTIONS] <COMMAND>
 
 Commands:
-  list      List recent direct-chat sessions, or filter visible sessions across projects, missions and tabs
-  capture   Capture the active screen and optional history of a live local session
-  send      Paste text or write raw stdin bytes into a live local session (capped at 1 MiB)
-  send-key  Send one mode-aware logical key press to a live local session
-  show      Show one session with its live agent status
-  stop      Stop a session and leave it resumable
-  archive   Stop and archive a direct chat
-  resume    Resume a stopped session
-  restart   Restart a mission session with a fresh conversation
+  start      Start a role-backed chat, runtime-only chat, or standalone terminal tab
+  list       List visible sessions across projects, missions, and tabs (or archived direct chats)
+  show       Show one session with its live status and details
+  capture    Capture the active screen and optional history of a live local session
+  send       Paste text or write raw stdin bytes into a live local session (capped at 1 MiB)
+  send-key   Send one mode-aware logical key press to a live local session
+  stop       Stop a session (closes a terminal cleanly; leaves chats and mission members resumable)
+  resume     Resume a stopped or crashed chat or mission member
+  restart    Restart a mission session with a fresh conversation
+  archive    Stop and archive a direct chat
+  unarchive  Restore an archived direct chat to active lists
+  rename     Rename an unarchived direct chat
+  pin        Pin an unarchived direct chat (and its saved tab) in the sidebar
+  unpin      Unpin an unarchived direct chat (and its saved tab) in the sidebar
+  fork       Fork an unarchived forkable direct chat into a new tab
 
 Options:
       --json  Print the tool result as exact JSON
@@ -2721,24 +2804,46 @@ Options:
 # context: not running
 $ runner mission feed --help
 exit 0
-Print a window from the mission event feed
+Print a window from the mission event feed.
+
+Hides routine session_status, inbox_read and answer copies by default, including with --from or --watch. Unfiltered one-shot --json returns raw events.
 
 Usage: runner mission feed [OPTIONS] [MISSION]
 
 Arguments:
-  [MISSION]  
+  [MISSION]
+          
 
 Options:
-      --json           Print the tool result as exact JSON
-      --watch          Watch pushed events until the mission ends or all its sessions exit
-  -q                   Print only result IDs
-      --since <SINCE>  Start after this byte offset
-      --limit <LIMIT>  Maximum events to return
-      --oldest-first   Ask the backend for chronological order
-      --types <TYPES>  Comma-separated signal kinds (or message) to include
-      --from <FROM>    Include only events from this handle
-      --all            Include session_status and inbox_read noise
-  -h, --help           Print help
+      --json
+          Print the tool result as exact JSON
+
+      --watch
+          Watch pushed events until the mission ends or all its sessions exit
+
+  -q
+          Print only result IDs
+
+      --since <SINCE>
+          Start after this byte offset
+
+      --limit <LIMIT>
+          Maximum events to return
+
+      --oldest-first
+          Ask the backend for chronological order
+
+      --types <TYPES>
+          Comma-separated signal kinds (or message) to include
+
+      --from <FROM>
+          Include only events from this handle
+
+      --all
+          Include routine session_status, inbox_read and answer copies
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 # context: not running
 $ runner mission wait --help
@@ -2755,6 +2860,38 @@ Options:
       --timeout <DURATION>  Maximum duration to wait (for example 30s, 5m, 1h30m, 500ms)
   -q                        Print only result IDs
   -h, --help                Print help
+
+# context: not running
+$ runner mission dismiss-question --help
+exit 0
+Dismiss a pending question without replying (person only)
+
+Usage: runner mission dismiss-question [OPTIONS] <MISSION> <QUESTION_ID>
+
+Arguments:
+  <MISSION>      
+  <QUESTION_ID>  
+
+Options:
+      --json  Print the tool result as exact JSON
+  -q          Print only result IDs
+  -h, --help  Print help
+
+# context: not running
+$ runner mission reopen-question --help
+exit 0
+Restore a dismissed question (person only)
+
+Usage: runner mission reopen-question [OPTIONS] <MISSION> <QUESTION_ID>
+
+Arguments:
+  <MISSION>      
+  <QUESTION_ID>  
+
+Options:
+      --json  Print the tool result as exact JSON
+  -q          Print only result IDs
+  -h, --help  Print help
 
 # context: not running
 $ runner mission answer --help
@@ -2776,55 +2913,64 @@ Options:
   -h, --help                   Print help
 
 # context: not running
-$ runner chat start --help
+$ runner session start --help
 exit 0
-Start a role-backed or runtime-only direct chat
+Start a role-backed chat, runtime-only chat, or standalone terminal tab
 
-Usage: runner chat start [OPTIONS] [ROLE]
+Usage: runner session start [OPTIONS] <ROLE|--runtime <RUNTIME>|--shell>
 
 Arguments:
   [ROLE]
-          
+          Role handle to start a direct chat for
 
 Options:
       --json
           Print the tool result as exact JSON
 
       --runtime <RUNTIME>
-          Start a role-free chat with this runtime
-
-      --model <MODEL>
-          Model override
+          Start a role-free chat with this runtime, or `shell` for a standalone terminal tab
 
   -q
           Print only result IDs
 
+      --shell
+          Open a standalone terminal tab running the login shell
+
+      --model <MODEL>
+          Model override (agent chats only)
+
       --effort <EFFORT>
-          Reasoning effort override
+          Reasoning effort override (agent chats only)
 
       --speed <SPEED>
-          Codex Speed override: inherit, standard, or fast
+          Codex Speed override: inherit, standard, or fast (agent chats only)
           
           [possible values: inherit, standard, fast]
 
       --project <PROJECT>
-          Project ID or exact name to file the chat under
+          Project ID or exact name to file the session under
 
       --cwd <CWD>
-          Chat directory; defaults to --project's directory or the current directory
+          Working directory; defaults to --project's directory or the current directory
 
       --worktree <WORKTREE>
-          Create or reuse a linked git worktree for the chat
+          Create or reuse a linked git worktree for the session
 
       --base <BASE>
           Base ref for a new worktree branch; requires --worktree
 
       --target <TARGET>
-          Execution environment override on Windows: native or wsl
+          Execution environment override on Windows: native or wsl (agent chats only)
 
           Possible values:
           - native: Run natively on the host OS
           - wsl:    Run inside the default WSL2 distribution (Windows only)
+
+      --prompt <PROMPT>
+          First user turn sent once the direct chat starts (agent chats only)
+
+      --prompt-file <PROMPT_FILE>
+          Read the first user turn from a file, or `-` for stdin (agent chats only)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -2832,18 +2978,20 @@ Options:
 # context: not running
 $ runner session list --help
 exit 0
-List recent direct-chat sessions, or filter visible sessions across projects, missions and tabs
+List visible sessions across projects, missions, and tabs (or archived direct chats)
 
 Usage: runner session list [OPTIONS]
 
 Options:
       --json                    Print the tool result as exact JSON
       --live                    Show only sessions with a live process
-      --project <ID_OR_NAME>    Filter by project ID or exact project name
+      --kind <KIND>             Filter by session kind: chat, member, or shell [possible values: chat, member, shell]
   -q                            Print only result IDs
+      --project <ID_OR_NAME>    Filter by project ID or exact project name
       --mission <ID_OR_PREFIX>  Filter by mission ID or unique nonempty prefix
       --tab <TAB_ID>            Filter by saved tab ID, or `here` for the calling chat's tab
       --search <TEXT>           Case-insensitive literal match on session title, member handle or runtime
+      --archived                List archived direct chats instead of unarchived sessions (outside a mission only)
   -h, --help                    Print help
 
 # context: not running
@@ -2923,7 +3071,7 @@ Notes: Inspect the screen before sending Enter or Ctrl+C. Inside a mission, writ
 # context: not running
 $ runner session show --help
 exit 0
-Show one session with its live agent status
+Show one session with its live status and details
 
 Usage: runner session show [OPTIONS] [SESSION]
 
@@ -2938,7 +3086,7 @@ Options:
 # context: not running
 $ runner session stop --help
 exit 0
-Stop a session and leave it resumable
+Stop a session (closes a terminal cleanly; leaves chats and mission members resumable)
 
 Usage: runner session stop [OPTIONS] <SESSION>
 
@@ -2967,9 +3115,86 @@ Options:
   -h, --help           Print help
 
 # context: not running
+$ runner session unarchive --help
+exit 0
+Restore an archived direct chat to active lists
+
+Usage: runner session unarchive [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>  
+
+Options:
+      --json  Print the tool result as exact JSON
+  -q          Print only result IDs
+  -h, --help  Print help
+
+# context: not running
+$ runner session rename --help
+exit 0
+Rename an unarchived direct chat
+
+Usage: runner session rename [OPTIONS] <SESSION> <TITLE>
+
+Arguments:
+  <SESSION>  
+  <TITLE>    
+
+Options:
+      --json  Print the tool result as exact JSON
+  -q          Print only result IDs
+  -h, --help  Print help
+
+# context: not running
+$ runner session pin --help
+exit 0
+Pin an unarchived direct chat (and its saved tab) in the sidebar
+
+Usage: runner session pin [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>  
+
+Options:
+      --json  Print the tool result as exact JSON
+  -q          Print only result IDs
+  -h, --help  Print help
+
+# context: not running
+$ runner session unpin --help
+exit 0
+Unpin an unarchived direct chat (and its saved tab) in the sidebar
+
+Usage: runner session unpin [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>  
+
+Options:
+      --json  Print the tool result as exact JSON
+  -q          Print only result IDs
+  -h, --help  Print help
+
+# context: not running
+$ runner session fork --help
+exit 0
+Fork an unarchived forkable direct chat into a new tab
+
+Usage: runner session fork [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>  
+
+Options:
+      --json           Print the tool result as exact JSON
+      --title <TITLE>  Optional title for the forked chat
+  -q                   Print only result IDs
+  -h, --help           Print help
+
+# context: not running
 $ runner session resume --help
 exit 0
-Resume a stopped session
+Resume a stopped or crashed chat or mission member
 
 Usage: runner session resume [OPTIONS] <SESSION>
 
@@ -3033,24 +3258,6 @@ Options:
   -h, --help               Print help
 
 # context: not running
-$ runner signal --help
-exit 0
-Emit a typed signal
-
-Usage: runner signal [OPTIONS] <TYPE>
-
-Arguments:
-  <TYPE>  Signal type from the Runner coordination protocol
-
-Options:
-      --json               Print the tool result as exact JSON
-      --payload <PAYLOAD>  JSON object carried by the signal
-      --mission <MISSION>  Mission ID or unique prefix; required outside a mission; inside one, only the caller's own mission
-  -q                       Print only result IDs
-      --as <FROM>          Attribute the signal to this roster handle
-  -h, --help               Print help
-
-# context: not running
 $ runner ask --help
 exit 0
 Ask the person at the app
@@ -3066,6 +3273,9 @@ Options:
       --choices <CHOICES>  Comma-separated choices for the person
   -q                       Print only result IDs
       --mission <MISSION>  Mission ID or unique prefix; required outside a mission; inside one, only the caller's own mission
+      --withdraw <ID>      Withdraw your own pending question
+      --replaces <ID>      Replace your own pending question with this one
+      --reason <REASON>    Why the earlier question no longer applies
       --as <FROM>          Attribute the question to this roster handle
   -h, --help               Print help
 
