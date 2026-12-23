@@ -427,6 +427,18 @@ struct SelectionState {
     anchor_side: Side,
 }
 
+type SelectionSpan = ((u16, u32), (u16, u32), bool);
+
+struct PaneSelectionState {
+    kind: SelectionKind,
+    anchor: GridPoint,
+    anchor_ref: Option<vt::TrackedGridRef>,
+    anchor_side: Side,
+    start_ref: Option<vt::TrackedGridRef>,
+    end_ref: Option<vt::TrackedGridRef>,
+    rectangle: bool,
+}
+
 const LOCAL_PUSH_MAILBOX_MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PENDING_GRAPHICS_REPLY_BYTES: usize = 64 * 1024;
 const PUSH_DRAIN_SLICE: usize = 8;
@@ -570,13 +582,14 @@ impl PushMailbox {
 enum ResyncOutcome {
     Ready {
         attachment: Box<TerminalAttachment>,
-        metadata: Option<(u64, TerminalMetadata)>,
+        metadata: (u64, Option<TerminalMetadata>),
     },
     StageFailed(String),
     AttachFailed,
 }
 
 enum MirrorCommand {
+    ScheduleMetadataRetry(Option<(Instant, u64)>),
     Restore {
         snapshot: TerminalSnapshot,
         reply: Sender<Result<()>>,
@@ -751,6 +764,41 @@ enum MirrorCommand {
         point: GridPoint,
         reply: Sender<bool>,
     },
+    StartPaneSelection {
+        pane_id: u64,
+        kind: SelectionKind,
+        point: GridPoint,
+        side: Side,
+        reply: Sender<()>,
+    },
+    UpdatePaneSelection {
+        pane_id: u64,
+        point: GridPoint,
+        side: Side,
+        reply: Sender<bool>,
+    },
+    ClearPaneSelection {
+        pane_id: u64,
+        reply: Sender<bool>,
+    },
+    PaneSelectionText {
+        pane_id: u64,
+        reply: Sender<Option<String>>,
+    },
+    PaneSelectionSeedIfPublished {
+        pane_id: u64,
+        reply: Sender<SelectionSeed>,
+    },
+    PaneSelectionContains {
+        pane_id: u64,
+        point: GridPoint,
+        reply: Sender<bool>,
+    },
+    SyncPaneSelectionOwner {
+        pane_id: u64,
+        interactive: bool,
+        reply: Sender<()>,
+    },
     CellIsWhitespace {
         point: GridPoint,
         reply: Sender<bool>,
@@ -887,15 +935,28 @@ struct ConfigureState {
     in_flight: bool,
 }
 
+const MAX_METADATA_RETRIES: usize = 3;
+const METADATA_BACKOFF_MS: [u64; MAX_METADATA_RETRIES] = [50, 150, 500];
+
 #[derive(Default)]
 struct MetadataState {
+    consecutive_failures: u8,
+    max_failed_seq: Option<u64>,
     current: TerminalMetadata,
     next_seq: u64,
     applied_seq: u64,
     requested_seq: u64,
     in_flight: bool,
+    // None while the latest request is queued, even if an older RPC is still running.
+    latest_refresh_seq: Option<u64>,
     wake_always_req_seq: u64,
     woken_always_req_seq: u64,
+}
+
+impl MetadataState {
+    fn newer_refresh_pending(&self, failed_seq: u64) -> bool {
+        self.in_flight && self.latest_refresh_seq.is_none_or(|seq| seq > failed_seq)
+    }
 }
 
 #[derive(Default)]
@@ -933,6 +994,8 @@ struct MirrorShared {
     sync_snapshot: Mutex<(Option<Instant>, usize, bool)>,
     sync_open: Arc<AtomicBool>,
     selection_kind: Mutex<Option<SelectionKind>>,
+    primary_selection_owner: AtomicU64,
+    pane_selection_kinds: Mutex<HashMap<u64, SelectionKind>>,
     viewport_holds: Arc<AtomicUsize>,
     viewers: Arc<AtomicUsize>,
     waker: Arc<dyn Fn() + Send + Sync>,
@@ -945,6 +1008,7 @@ struct MirrorShared {
     resize_epoch: AtomicU64,
     graphics_observer: Mutex<MirrorGraphicsObserverState>,
     metadata_state: Mutex<MetadataState>,
+    cmd_tx: Sender<MirrorCommand>,
     remote_vt_title: Mutex<Option<String>>,
     configure: Mutex<ConfigureState>,
     control: Mutex<TerminalControl>,
@@ -998,6 +1062,7 @@ impl MirrorShared {
 
     fn begin_metadata_fetch(&self) -> u64 {
         let mut state = self.metadata_state.lock().unwrap();
+        state.consecutive_failures = 0;
         state.next_seq = state.next_seq.wrapping_add(1);
         state.next_seq
     }
@@ -1008,26 +1073,66 @@ impl MirrorShared {
         state.applied_seq = state.next_seq;
     }
 
-    fn apply_metadata_if_current(&self, seq: u64, metadata: TerminalMetadata) -> bool {
-        let mut state = self.metadata_state.lock().unwrap();
+    fn apply_metadata_if_current(
+        &self,
+        state: &mut MetadataState,
+        seq: u64,
+        metadata: Option<TerminalMetadata>,
+    ) -> Option<bool> {
         if seq < state.applied_seq {
-            return false;
+            return None;
+        }
+        let Some(metadata) = metadata else {
+            if state.max_failed_seq.is_none_or(|failed| seq > failed) {
+                state.max_failed_seq = Some(seq);
+                if state.newer_refresh_pending(seq) || self.shutting_down.load(Ordering::Acquire) {
+                    return None;
+                }
+                if let Some(ms) = METADATA_BACKOFF_MS.get(usize::from(state.consecutive_failures)) {
+                    let deadline = Instant::now() + Duration::from_millis(*ms);
+                    let _ = self
+                        .cmd_tx
+                        .send(MirrorCommand::ScheduleMetadataRetry(Some((deadline, seq))));
+                }
+            }
+            return None;
+        };
+        // An older resync can still improve the snapshot without covering a newer lost change.
+        if state.max_failed_seq.is_some_and(|failed| seq >= failed) {
+            state.max_failed_seq = None;
+            state.consecutive_failures = 0;
+            let _ = self.cmd_tx.send(MirrorCommand::ScheduleMetadataRetry(None));
         }
         let changed = Self::metadata_changed(&state.current, &metadata);
         state.current = metadata;
         state.applied_seq = seq;
-        changed
+        Some(changed)
+    }
+
+    fn fetch_metadata(&self) -> (u64, Option<TerminalMetadata>) {
+        let seq = self.begin_metadata_fetch();
+        (seq, self.client.terminal_metadata(&self.session_id).ok())
+    }
+
+    fn finish_metadata(&self, (seq, metadata): (u64, Option<TerminalMetadata>)) -> bool {
+        let mut state = self.metadata_state.lock().unwrap();
+        self.apply_metadata_if_current(&mut state, seq, metadata)
+            .unwrap_or(false)
     }
 
     fn refresh_metadata(&self) -> bool {
-        let seq = self.begin_metadata_fetch();
-        match self.client.terminal_metadata(&self.session_id) {
-            Ok(metadata) => self.apply_metadata_if_current(seq, metadata),
-            Err(_) => false,
-        }
+        self.finish_metadata(self.fetch_metadata())
     }
 
     fn request_metadata_refresh(self: &Arc<Self>, wake_always_on_change: bool) {
+        self.queue_metadata_refresh(wake_always_on_change, None);
+    }
+
+    fn queue_metadata_refresh(
+        self: &Arc<Self>,
+        wake_always_on_change: bool,
+        retry_for: Option<u64>,
+    ) {
         #[cfg(any(test, feature = "test-support"))]
         if self.metadata_refreshes_stopped.load(Ordering::Acquire) {
             return;
@@ -1037,6 +1142,21 @@ impl MirrorShared {
         }
         let spawn = {
             let mut state = self.metadata_state.lock().unwrap();
+            if let Some(failed_seq) = retry_for {
+                if state.max_failed_seq != Some(failed_seq)
+                    || state.applied_seq >= failed_seq
+                    || state.newer_refresh_pending(failed_seq)
+                {
+                    return;
+                }
+                state.consecutive_failures += 1;
+            } else {
+                state.consecutive_failures = 0;
+                if state.max_failed_seq.is_some() {
+                    let _ = self.cmd_tx.send(MirrorCommand::ScheduleMetadataRetry(None));
+                }
+            }
+            state.latest_refresh_seq = None;
             state.requested_seq = state.requested_seq.wrapping_add(1);
             if wake_always_on_change {
                 state.wake_always_req_seq = state.requested_seq;
@@ -1066,6 +1186,7 @@ impl MirrorShared {
                     return;
                 }
                 state.next_seq = state.next_seq.wrapping_add(1);
+                state.latest_refresh_seq = Some(state.next_seq);
                 (state.requested_seq, state.next_seq)
             };
 
@@ -1073,20 +1194,12 @@ impl MirrorShared {
 
             let (wake_always, wake_viewers, requeue) = {
                 let mut state = shared.metadata_state.lock().unwrap();
-                let mut changed = false;
-                let mut accepted = false;
-                if let Some(metadata) = fetched {
-                    if rpc_seq >= state.applied_seq {
-                        changed = Self::metadata_changed(&state.current, &metadata);
-                        state.current = metadata;
-                        state.applied_seq = rpc_seq;
-                        accepted = true;
-                    }
-                }
+                let applied = shared.apply_metadata_if_current(&mut state, rpc_seq, fetched);
+                let changed = applied.unwrap_or(false);
                 let pending_lifecycle_wake = state.wake_always_req_seq > state.woken_always_req_seq;
                 let wake_always = changed && pending_lifecycle_wake;
                 let wake_viewers = changed && !wake_always;
-                if accepted {
+                if applied.is_some() {
                     let covered = started_req_seq.min(state.wake_always_req_seq);
                     if covered > state.woken_always_req_seq {
                         state.woken_always_req_seq = covered;
@@ -1374,6 +1487,8 @@ struct MirrorActor {
     point_anchors: HashMap<u64, vt::TrackedGridRef>,
     match_anchors: HashMap<u64, (usize, vt::TrackedGridRef, vt::TrackedGridRef)>,
     selection: Option<SelectionState>,
+    primary_selection_owner: Option<u64>,
+    pane_selections: HashMap<u64, PaneSelectionState>,
     hold_state: Option<HoldState>,
     render_state: RenderState,
     term: vt::Terminal,
@@ -1400,6 +1515,7 @@ struct MirrorActor {
     has_synced_view: bool,
     awaiting_resync: bool,
     decode_retry: Option<DecodeRetry>,
+    metadata_retry: Option<(Instant, u64)>,
     sequence: SequenceState,
     burst: BurstHold,
     coalesce_bursts: bool,
@@ -1695,13 +1811,16 @@ impl MirrorActor {
         let cell_size = CellSize::from_px(self.term.cell_size_px());
         let lineage = self.active_screen_lineage();
         let render_hold = self.render_hold_deadline.is_some();
-        ViewportSnapshot::new(data, highlights).with_graphics(
-            cell_size,
-            lineage,
-            Arc::clone(&self.cached_placements),
-            placements_gen,
-            render_hold,
-        )
+        let pane_selections = self.compute_pane_selection_ranges();
+        ViewportSnapshot::new(data, highlights)
+            .with_pane_selections(self.primary_selection_owner, pane_selections)
+            .with_graphics(
+                cell_size,
+                lineage,
+                Arc::clone(&self.cached_placements),
+                placements_gen,
+                render_hold,
+            )
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -1714,6 +1833,7 @@ impl MirrorActor {
             self.burst.deadline(),
             self.render_hold_deadline,
             self.decode_retry.map(|retry| retry.deadline),
+            self.metadata_retry.map(|(deadline, _)| deadline),
             anim_deadline,
         ]
         .into_iter()
@@ -1733,6 +1853,11 @@ impl MirrorActor {
             && self.next_anim_deadline.is_some_and(|d| d <= now)
         {
             self.tick_animations(true);
+        }
+        if let Some((_, failed_seq)) = self.metadata_retry.filter(|(deadline, _)| *deadline <= now)
+        {
+            self.metadata_retry = None;
+            self.shared.queue_metadata_refresh(true, Some(failed_seq));
         }
         if self.decode_retry.is_some_and(|retry| retry.deadline <= now) {
             self.start_resync();
@@ -1854,6 +1979,213 @@ impl MirrorActor {
             map.insert(id, Arc::from(matches));
         }
         Arc::new(map)
+    }
+
+    fn sync_pane_selection_kinds(&self) {
+        let mut kinds = self.shared.pane_selection_kinds.lock().unwrap();
+        kinds.clear();
+        for (&id, state) in &self.pane_selections {
+            kinds.insert(id, state.kind);
+        }
+    }
+
+    fn resolve_pane_selection_points(&self, state: &PaneSelectionState) -> Option<SelectionSpan> {
+        let start_tracked = state.start_ref.as_ref()?;
+        let end_tracked = state.end_ref.as_ref()?;
+        let start_ref = start_tracked.snapshot(&self.term).ok()??;
+        let end_ref = end_tracked.snapshot(&self.term).ok()??;
+        let start = self
+            .term
+            .point_from_grid_ref(&start_ref, GridPointTag::Screen)
+            .ok()??;
+        let end = self
+            .term
+            .point_from_grid_ref(&end_ref, GridPointTag::Screen)
+            .ok()??;
+        Some((start, end, state.rectangle))
+    }
+
+    fn pane_selection_range(&self, state: &PaneSelectionState) -> Option<crate::SelectionRange> {
+        let (start_pt, end_pt, rectangle) = self.resolve_pane_selection_points(state)?;
+        let history_size = self.term.scrollback_rows();
+        let to_grid = |(x, y): (u16, u32)| {
+            GridPoint::new(Line(y as i32 - history_size as i32), Column(usize::from(x)))
+        };
+        let a = to_grid(start_pt);
+        let b = to_grid(end_pt);
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        Some(crate::SelectionRange {
+            start,
+            end,
+            is_block: rectangle,
+        })
+    }
+
+    fn compute_pane_selection_ranges(&self) -> Arc<HashMap<u64, crate::SelectionRange>> {
+        if self.pane_selections.is_empty() {
+            return Arc::default();
+        }
+        let mut map = HashMap::with_capacity(self.pane_selections.len());
+        for (&id, state) in &self.pane_selections {
+            if let Some(range) = self.pane_selection_range(state) {
+                map.insert(id, range);
+            }
+        }
+        Arc::new(map)
+    }
+
+    fn refresh_published_pane_selections(&self) {
+        self.sync_pane_selection_kinds();
+        let ranges = self.compute_pane_selection_ranges();
+        let mut published = self.shared.published.lock().unwrap();
+        *published = Arc::new(published.with_pane_selections(self.primary_selection_owner, ranges));
+    }
+
+    fn save_primary_selection_to_pane(&mut self, pane_id: u64) {
+        let active_span = self.term.active_selection_span(GridPointTag::Screen);
+        if let Some(primary) = self.selection.take() {
+            let (start_ref, end_ref, rectangle) = match active_span {
+                Some(span) => (
+                    self.term
+                        .track_grid_ref(GridPointTag::Screen, span.start.0, span.start.1)
+                        .ok(),
+                    self.term
+                        .track_grid_ref(GridPointTag::Screen, span.end.0, span.end.1)
+                        .ok(),
+                    span.rectangle,
+                ),
+                None => (None, None, primary.kind == SelectionKind::Block),
+            };
+            self.pane_selections.insert(
+                pane_id,
+                PaneSelectionState {
+                    kind: primary.kind,
+                    anchor: primary.anchor,
+                    anchor_ref: primary.anchor_ref,
+                    anchor_side: primary.anchor_side,
+                    start_ref,
+                    end_ref,
+                    rectangle,
+                },
+            );
+        } else {
+            self.pane_selections.remove(&pane_id);
+        }
+        let _ = self.term.clear_selection();
+        self.deferred_selection_ops.clear();
+    }
+
+    fn restore_pane_selection_to_primary(&mut self, promoted: PaneSelectionState) {
+        let _ = self.term.clear_selection();
+        self.selection = None;
+        self.deferred_selection_ops.clear();
+        if let Some((start, end, rectangle)) = self.resolve_pane_selection_points(&promoted) {
+            let _ = self
+                .term
+                .set_selection_points(GridPointTag::Screen, start, end, rectangle);
+        }
+        self.selection = Some(SelectionState {
+            kind: promoted.kind,
+            anchor: promoted.anchor,
+            anchor_ref: promoted.anchor_ref,
+            anchor_side: promoted.anchor_side,
+        });
+    }
+
+    fn primary_selection_contains(&self, point: GridPoint) -> bool {
+        if let Some(hold) = self.hold_state.as_ref() {
+            hold.frozen_viewport
+                .selection()
+                .is_some_and(|range| range.contains(point))
+        } else if let Some(sel) = self.term.selection() {
+            let history = self.term.scrollback_rows() as i64;
+            let total = self.term.total_rows() as i64;
+            let cols = usize::from(self.term.cols());
+            let y = i64::from(point.line.0) + history;
+            if y >= 0 && y < total && point.column.0 < cols {
+                self.term
+                    .selection_contains(&sel, GridPointTag::Screen, point.column.0 as u16, y as u32)
+                    .unwrap_or(false)
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    fn capture_pane_selection_text_live(&self, pane_id: u64) -> Option<String> {
+        let state = self.pane_selections.get(&pane_id)?;
+        let (start, end, rectangle) = self.resolve_pane_selection_points(state)?;
+        let sel = self
+            .term
+            .selection_from_points(GridPointTag::Screen, start, end, rectangle)
+            .ok()?;
+        let is_block = state.kind == SelectionKind::Block;
+        self.term
+            .format_selection(
+                FormatOptions {
+                    kind: FormatKind::Plain,
+                    unwrap: true,
+                    trim: is_block,
+                    extras: 0,
+                },
+                &sel,
+            )
+            .ok()
+            .map(|bytes| {
+                let mut text = String::from_utf8_lossy(&bytes).into_owned();
+                if state.kind == SelectionKind::Lines && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text
+            })
+            .filter(|text| !text.is_empty())
+    }
+
+    fn compute_start_selection_points(
+        &self,
+        kind: SelectionKind,
+        clamped: GridPoint,
+    ) -> Option<SelectionSpan> {
+        let (x, y) = self.grid_to_screen(clamped);
+        match kind {
+            SelectionKind::Semantic => self
+                .term
+                .grid_ref(GridPointTag::Screen, x, y)
+                .and_then(|gref| {
+                    self.term
+                        .select_word(gref, Some(&XTERM_WORD_BOUNDARIES))
+                        .ok()
+                        .flatten()
+                })
+                .and_then(|sel| {
+                    self.term
+                        .selection_span(&sel, GridPointTag::Screen)
+                        .ok()
+                        .flatten()
+                })
+                .map(|span| (span.start, span.end, false)),
+            SelectionKind::Lines => {
+                let span = self
+                    .term
+                    .grid_ref(GridPointTag::Screen, x, y)
+                    .and_then(|gref| self.term.select_line(gref, None, false).ok().flatten())
+                    .and_then(|sel| {
+                        self.term
+                            .selection_span(&sel, GridPointTag::Screen)
+                            .ok()
+                            .flatten()
+                    });
+                if let Some(span) = span {
+                    Some((span.start, span.end, false))
+                } else {
+                    let last_col = self.term.cols().saturating_sub(1);
+                    Some(((0, y), (last_col, y), false))
+                }
+            }
+            SelectionKind::Simple | SelectionKind::Block => None,
+        }
     }
 
     fn refresh_published_find_highlights(&self) {
@@ -2792,6 +3124,8 @@ impl MirrorActor {
         }
 
         self.selection = None;
+        self.pane_selections.clear();
+        self.sync_pane_selection_kinds();
         self.point_anchors.clear();
         self.match_anchors.clear();
         self.visible_scanner.reset();
@@ -2888,19 +3222,12 @@ impl MirrorActor {
             let outcome = match shared.attach_for_sync() {
                 Ok(attachment) => match attachment.snapshot.finish_staging() {
                     Ok(()) => {
-                        let metadata = if shared.shutting_down.load(Ordering::Acquire) {
-                            None
-                        } else {
-                            let meta_seq = shared.begin_metadata_fetch();
-                            shared
-                                .client
-                                .terminal_metadata(&shared.session_id)
-                                .ok()
-                                .map(|metadata| (meta_seq, metadata))
-                        };
+                        if shared.shutting_down.load(Ordering::Acquire) {
+                            return;
+                        }
                         ResyncOutcome::Ready {
                             attachment: Box::new(attachment),
-                            metadata,
+                            metadata: shared.fetch_metadata(),
                         }
                     }
                     Err(err) => ResyncOutcome::StageFailed(err.to_string()),
@@ -2950,12 +3277,11 @@ impl MirrorActor {
                     .subscriber_id
                     .store(subscriber_id, Ordering::Release);
                 let _ = self.install_subscription(attachment.frames);
-                if let Some((meta_seq, metadata)) = metadata {
-                    self.shared.apply_metadata_if_current(meta_seq, metadata);
+                if self.shared.finish_metadata(metadata) {
+                    (self.shared.waker)();
                 } else {
-                    self.shared.advance_metadata_barrier();
+                    self.shared.wake_viewers();
                 }
-                self.shared.wake_viewers();
             }
             ResyncOutcome::StageFailed(err) => {
                 log::warn!(
@@ -3046,7 +3372,6 @@ impl MirrorActor {
             }
         }
         if changed {
-            self.shared.request_metadata_refresh(false);
             self.shared.wake_viewers();
         }
         #[cfg(test)]
@@ -3117,6 +3442,8 @@ impl MirrorActor {
         if rows_changed {
             let _ = self.term.clear_selection();
             self.selection = None;
+            self.pane_selections.clear();
+            self.sync_pane_selection_kinds();
             self.deferred_selection_ops.clear();
         }
         self.last_visible_text_hash = None;
@@ -3448,14 +3775,14 @@ impl MirrorActor {
         self.apply_selection_range_inner(kind, anchor, anchor_side, target, target_side);
     }
 
-    fn apply_selection_range_inner(
-        &mut self,
+    fn compute_selection_points(
+        &self,
         kind: SelectionKind,
         anchor: GridPoint,
         anchor_side: Side,
         target: GridPoint,
         target_side: Side,
-    ) {
+    ) -> Option<SelectionSpan> {
         let cols = usize::from(self.term.cols()).max(1);
         let top = Line(-(self.term.scrollback_rows() as i32));
         let bottom = Line(i32::from(self.term.rows()).max(1) - 1);
@@ -3472,8 +3799,7 @@ impl MirrorActor {
                         ((target, target_side), (anchor, anchor_side))
                     };
                 if a == b && a_side == b_side {
-                    let _ = self.term.clear_selection();
-                    return;
+                    return None;
                 }
                 let start = if a_side == Side::Right {
                     if a.column.0 + 1 < cols {
@@ -3481,8 +3807,7 @@ impl MirrorActor {
                     } else if a.line < bottom {
                         GridPoint::new(a.line + 1, Column(0))
                     } else {
-                        let _ = self.term.clear_selection();
-                        return;
+                        return None;
                     }
                 } else {
                     a
@@ -3493,21 +3818,15 @@ impl MirrorActor {
                     } else if b.line > top {
                         GridPoint::new(b.line - 1, Column(cols - 1))
                     } else {
-                        let _ = self.term.clear_selection();
-                        return;
+                        return None;
                     }
                 } else {
                     b
                 };
                 if start > end {
-                    let _ = self.term.clear_selection();
-                    return;
+                    return None;
                 }
-                let s = self.grid_to_screen(start);
-                let e = self.grid_to_screen(end);
-                let _ = self
-                    .term
-                    .set_selection_points(GridPointTag::Screen, s, e, false);
+                Some((self.grid_to_screen(start), self.grid_to_screen(end), false))
             }
             SelectionKind::Block => {
                 let (top_line, bottom_line) = if anchor.line <= target.line {
@@ -3524,31 +3843,21 @@ impl MirrorActor {
                     ((target.column, target_side), (anchor.column, anchor_side))
                 };
                 if c1 == c2 && s1 == s2 {
-                    let _ = self.term.clear_selection();
-                    return;
+                    return None;
                 }
                 let start_col = if s1 == Side::Right { c1.0 + 1 } else { c1.0 };
                 let end_col = if s2 == Side::Left {
-                    match c2.0.checked_sub(1) {
-                        Some(col) => col,
-                        None => {
-                            let _ = self.term.clear_selection();
-                            return;
-                        }
-                    }
+                    c2.0.checked_sub(1)?
                 } else {
                     c2.0
                 };
                 if start_col > end_col || start_col >= cols {
-                    let _ = self.term.clear_selection();
-                    return;
+                    return None;
                 }
                 let s = self.grid_to_screen(GridPoint::new(top_line, Column(start_col)));
                 let e =
                     self.grid_to_screen(GridPoint::new(bottom_line, Column(end_col.min(cols - 1))));
-                let _ = self
-                    .term
-                    .set_selection_points(GridPointTag::Screen, s, e, true);
+                Some((s, e, true))
             }
             SelectionKind::Semantic => {
                 let (ax, ay) = self.grid_to_screen(anchor);
@@ -3596,21 +3905,10 @@ impl MirrorActor {
                         } else {
                             b.end
                         };
-                        let _ =
-                            self.term
-                                .set_selection_points(GridPointTag::Screen, start, end, false);
+                        Some((start, end, false))
                     }
-                    (Some(s), None) | (None, Some(s)) => {
-                        let _ = self.term.set_selection_points(
-                            GridPointTag::Screen,
-                            s.start,
-                            s.end,
-                            false,
-                        );
-                    }
-                    (None, None) => {
-                        let _ = self.term.clear_selection();
-                    }
+                    (Some(s), None) | (None, Some(s)) => Some((s.start, s.end, false)),
+                    (None, None) => None,
                 }
             }
             SelectionKind::Lines => {
@@ -3649,22 +3947,31 @@ impl MirrorActor {
                         } else {
                             b.end
                         };
-                        let _ =
-                            self.term
-                                .set_selection_points(GridPointTag::Screen, start, end, false);
+                        Some((start, end, false))
                     }
-                    (Some(s), None) | (None, Some(s)) => {
-                        let _ = self.term.set_selection_points(
-                            GridPointTag::Screen,
-                            s.start,
-                            s.end,
-                            false,
-                        );
-                    }
-                    (None, None) => {
-                        let _ = self.term.clear_selection();
-                    }
+                    (Some(s), None) | (None, Some(s)) => Some((s.start, s.end, false)),
+                    (None, None) => None,
                 }
+            }
+        }
+    }
+
+    fn apply_selection_range_inner(
+        &mut self,
+        kind: SelectionKind,
+        anchor: GridPoint,
+        anchor_side: Side,
+        target: GridPoint,
+        target_side: Side,
+    ) {
+        match self.compute_selection_points(kind, anchor, anchor_side, target, target_side) {
+            Some((start, end, rectangle)) => {
+                let _ = self
+                    .term
+                    .set_selection_points(GridPointTag::Screen, start, end, rectangle);
+            }
+            None => {
+                let _ = self.term.clear_selection();
             }
         }
     }
@@ -3681,6 +3988,7 @@ impl MirrorActor {
         }
         match cmd {
             MirrorCommand::Shutdown => return false,
+            MirrorCommand::ScheduleMetadataRetry(retry) => self.metadata_retry = retry,
             MirrorCommand::Restore { snapshot, reply } => {
                 self.resync_generation = self.resync_generation.wrapping_add(1);
                 self.resync_in_flight = None;
@@ -4106,6 +4414,228 @@ impl MirrorActor {
                 };
                 let _ = reply.send(contains);
             }
+            MirrorCommand::StartPaneSelection {
+                pane_id,
+                kind,
+                point,
+                side,
+                reply,
+            } => {
+                if self.primary_selection_owner == Some(pane_id) {
+                    if self.hold_state.is_some() {
+                        self.deferred_selection_ops
+                            .push(DeferredSelectionOp::Start(kind, point, side));
+                        let _ = reply.send(());
+                        return true;
+                    }
+                    self.apply_start_selection_live(kind, point, side);
+                    self.publish_live_viewport(false);
+                    let _ = reply.send(());
+                    return true;
+                }
+                let clamped = self.clamp_grid_point(point);
+                let (x, y) = self.grid_to_screen(clamped);
+                let anchor_ref = self.term.track_grid_ref(GridPointTag::Screen, x, y).ok();
+                let (start_ref, end_ref, rectangle) =
+                    match self.compute_start_selection_points(kind, clamped) {
+                        Some((s, e, rect)) => (
+                            self.term
+                                .track_grid_ref(GridPointTag::Screen, s.0, s.1)
+                                .ok(),
+                            self.term
+                                .track_grid_ref(GridPointTag::Screen, e.0, e.1)
+                                .ok(),
+                            rect,
+                        ),
+                        None => (None, None, kind == SelectionKind::Block),
+                    };
+                self.pane_selections.insert(
+                    pane_id,
+                    PaneSelectionState {
+                        kind,
+                        anchor: clamped,
+                        anchor_ref,
+                        anchor_side: side,
+                        start_ref,
+                        end_ref,
+                        rectangle,
+                    },
+                );
+                self.refresh_published_pane_selections();
+                let _ = reply.send(());
+            }
+            MirrorCommand::UpdatePaneSelection {
+                pane_id,
+                point,
+                side,
+                reply,
+            } => {
+                if self.primary_selection_owner == Some(pane_id) {
+                    if self.hold_state.is_some() {
+                        let has_selection = self.selection.is_some()
+                            || self
+                                .deferred_selection_ops
+                                .iter()
+                                .any(|op| matches!(op, DeferredSelectionOp::Start(..)));
+                        if has_selection {
+                            self.deferred_selection_ops
+                                .push(DeferredSelectionOp::Update(point, side));
+                        }
+                        let _ = reply.send(false);
+                        return true;
+                    }
+                    let Some((kind, anchor, anchor_side)) = self.selection.as_ref().map(|state| {
+                        let resolved = state
+                            .anchor_ref
+                            .as_ref()
+                            .and_then(|r| self.resolve_tracked_ref(r))
+                            .unwrap_or(state.anchor);
+                        (state.kind, resolved, state.anchor_side)
+                    }) else {
+                        let _ = reply.send(false);
+                        return true;
+                    };
+                    self.apply_selection_range(kind, anchor, anchor_side, point, side);
+                    self.publish_live_viewport(false);
+                    let _ = reply.send(true);
+                    return true;
+                }
+                let Some((kind, anchor, anchor_side)) =
+                    self.pane_selections.get(&pane_id).map(|state| {
+                        let resolved = state
+                            .anchor_ref
+                            .as_ref()
+                            .and_then(|r| self.resolve_tracked_ref(r))
+                            .unwrap_or(state.anchor);
+                        (state.kind, resolved, state.anchor_side)
+                    })
+                else {
+                    let _ = reply.send(false);
+                    return true;
+                };
+                let points = self.compute_selection_points(kind, anchor, anchor_side, point, side);
+                let (start_ref, end_ref, rectangle) = match points {
+                    Some((s, e, rect)) => (
+                        self.term
+                            .track_grid_ref(GridPointTag::Screen, s.0, s.1)
+                            .ok(),
+                        self.term
+                            .track_grid_ref(GridPointTag::Screen, e.0, e.1)
+                            .ok(),
+                        rect,
+                    ),
+                    None => (None, None, kind == SelectionKind::Block),
+                };
+                if let Some(state) = self.pane_selections.get_mut(&pane_id) {
+                    state.start_ref = start_ref;
+                    state.end_ref = end_ref;
+                    state.rectangle = rectangle;
+                }
+                self.refresh_published_pane_selections();
+                let _ = reply.send(true);
+            }
+            MirrorCommand::ClearPaneSelection { pane_id, reply } => {
+                if self.primary_selection_owner == Some(pane_id) {
+                    if let Some(hold) = self.hold_state.as_mut() {
+                        let had = hold.frozen_viewport.selection().is_some()
+                            || self.selection.is_some()
+                            || self.term.selection().is_some();
+                        self.deferred_selection_ops.clear();
+                        self.selection = None;
+                        let _ = self.term.clear_selection();
+                        hold.skip_queued_updates = false;
+                        hold.queued_start_survived = true;
+                        *self.shared.selection_kind.lock().unwrap() = None;
+                        let _ = reply.send(had);
+                        return true;
+                    }
+                    self.deferred_selection_ops.clear();
+                    let had = self.selection.take().is_some() || self.term.selection().is_some();
+                    let _ = self.term.clear_selection();
+                    if had {
+                        self.publish_live_viewport(false);
+                    }
+                    let _ = reply.send(had);
+                    return true;
+                }
+                let had = self.pane_selections.remove(&pane_id).is_some();
+                if had {
+                    self.refresh_published_pane_selections();
+                }
+                let _ = reply.send(had);
+            }
+            MirrorCommand::PaneSelectionText { pane_id, reply } => {
+                if self.primary_selection_owner == Some(pane_id) {
+                    if let Some(mut hold) = self.hold_state.take() {
+                        self.apply_deferred_selection_ops(&mut hold);
+                        self.hold_state = Some(hold);
+                    }
+                    let _ = reply.send(self.capture_selection_text_live());
+                } else {
+                    let _ = reply.send(self.capture_pane_selection_text_live(pane_id));
+                }
+            }
+            MirrorCommand::PaneSelectionSeedIfPublished { pane_id, reply } => {
+                let result = if self.hold_state.is_some() {
+                    SelectionSeed::Held
+                } else if self.primary_selection_owner == Some(pane_id) {
+                    SelectionSeed::Ready(self.capture_selection_text_live())
+                } else {
+                    SelectionSeed::Ready(self.capture_pane_selection_text_live(pane_id))
+                };
+                let _ = reply.send(result);
+            }
+            MirrorCommand::PaneSelectionContains {
+                pane_id,
+                point,
+                reply,
+            } => {
+                let contains = if self.primary_selection_owner == Some(pane_id) {
+                    self.primary_selection_contains(point)
+                } else {
+                    self.pane_selections
+                        .get(&pane_id)
+                        .and_then(|state| self.pane_selection_range(state))
+                        .is_some_and(|range| range.contains(point))
+                };
+                let _ = reply.send(contains);
+            }
+            MirrorCommand::SyncPaneSelectionOwner {
+                pane_id,
+                interactive,
+                reply,
+            } => {
+                if interactive {
+                    if self.primary_selection_owner != Some(pane_id) {
+                        let had_previous_owner = self.primary_selection_owner.is_some();
+                        if let Some(old_owner) = self.primary_selection_owner {
+                            self.save_primary_selection_to_pane(old_owner);
+                        }
+                        if let Some(promoted) = self.pane_selections.remove(&pane_id) {
+                            self.restore_pane_selection_to_primary(promoted);
+                        } else if had_previous_owner {
+                            let _ = self.term.clear_selection();
+                            self.selection = None;
+                            self.deferred_selection_ops.clear();
+                        }
+                        self.primary_selection_owner = Some(pane_id);
+                        self.shared
+                            .primary_selection_owner
+                            .store(pane_id, Ordering::Release);
+                        self.sync_pane_selection_kinds();
+                        self.publish_live_viewport(false);
+                    }
+                } else if self.primary_selection_owner == Some(pane_id) {
+                    self.save_primary_selection_to_pane(pane_id);
+                    self.primary_selection_owner = None;
+                    self.shared
+                        .primary_selection_owner
+                        .store(0, Ordering::Release);
+                    self.sync_pane_selection_kinds();
+                    self.publish_live_viewport(false);
+                }
+                let _ = reply.send(());
+            }
             MirrorCommand::CellIsWhitespace { point, reply } => {
                 if let Some(hold) = self.hold_state.as_ref() {
                     let is_ws = hold.frozen_viewport.view().cell(point).is_none_or(|cell| {
@@ -4406,10 +4936,8 @@ impl TerminalMirror {
                             TerminalFrame::Output { seq, bytes } => {
                                 if !mirror.feed_output(seq, &bytes) {
                                     continue;
-                                } else {
-                                    mirror.refresh_metadata();
-                                    mirror.wake_viewers();
                                 }
+                                mirror.wake_viewers();
                             }
                             TerminalFrame::GraphicsSync {fence_id, report_cursor} => {
                                 let _ = mirror.cmd_tx.send(MirrorCommand::GraphicsSync {fence_id,report_cursor});
@@ -4436,7 +4964,6 @@ impl TerminalMirror {
                                     })
                                     .is_ok()
                                     && rx.recv().unwrap_or(false);
-                                mirror.refresh_metadata();
                                 mirror.wake_viewers();
                             }
                             TerminalFrame::Resync => {
@@ -4473,8 +5000,11 @@ impl TerminalMirror {
                                             err
                                         };
                                         let Some(err) = restore_err else {
-                                            mirror.refresh_metadata();
-                                            mirror.wake_viewers();
+                                            if mirror.shared.refresh_metadata() {
+                                                (mirror.shared.waker)();
+                                            } else {
+                                                mirror.wake_viewers();
+                                            }
                                             break;
                                         };
                                         log::warn!(
@@ -4607,7 +5137,9 @@ impl TerminalMirror {
         let enable_graphics = attachment.snapshot.graphics_owner && !coalesce_bursts;
         let mirror_id = NEXT_MIRROR_ID.fetch_add(1, Ordering::Relaxed);
         let viewers = Arc::new(AtomicUsize::new(0));
+        let (cmd_tx, cmd_rx) = mpsc::channel();
         let shared = Arc::new(MirrorShared {
+            cmd_tx: cmd_tx.clone(),
             mirror_id,
             published: Mutex::new(Arc::new(ViewportSnapshot::new(
                 ScreenData::empty(usize::from(cols), usize::from(rows)),
@@ -4621,6 +5153,8 @@ impl TerminalMirror {
             sync_snapshot: Mutex::new((None, 0, false)),
             sync_open: Arc::new(AtomicBool::new(false)),
             selection_kind: Mutex::new(None),
+            primary_selection_owner: AtomicU64::new(0),
+            pane_selection_kinds: Mutex::default(),
             viewport_holds: Arc::default(),
             viewers,
             waker,
@@ -4665,7 +5199,6 @@ impl TerminalMirror {
                 LOCAL_PUSH_MAILBOX_MAX_BYTES
             },
         ));
-        let (cmd_tx, cmd_rx) = mpsc::channel();
         let actor_tx = cmd_tx.clone();
         let (init_tx, init_rx) = mpsc::channel::<Result<()>>();
         let actor_shared = Arc::clone(&shared);
@@ -4690,6 +5223,8 @@ impl TerminalMirror {
                         point_anchors: HashMap::new(),
                         match_anchors: HashMap::new(),
                         selection: None,
+                        primary_selection_owner: None,
+                        pane_selections: HashMap::new(),
                         hold_state: None,
                         render_state,
                         term,
@@ -4716,6 +5251,7 @@ impl TerminalMirror {
                         has_synced_view: false,
                         awaiting_resync: false,
                         decode_retry: None,
+                        metadata_retry: None,
                         sequence: SequenceState::default(),
                         burst: BurstHold::default(),
                         coalesce_bursts,
@@ -5202,8 +5738,7 @@ impl TerminalMirror {
         bytes: &[u8],
         kind: crate::mappings::InputKind,
     ) -> std::result::Result<(), ClientError> {
-        self.observe_input(&InputEvent::Key { kind });
-        self.write_typed_bytes(bytes)
+        self.send_typed(InputEvent::Key { kind }, bytes)
     }
 
     pub fn send_key(
@@ -5229,12 +5764,10 @@ impl TerminalMirror {
         if text.is_empty() {
             return Ok(());
         }
-        self.observe_input(&InputEvent::Key {
-            kind: crate::mappings::InputKind::Content {
-                text: text.to_owned(),
-            },
-        });
-        self.write_typed_bytes(text.as_bytes())
+        let kind = crate::mappings::InputKind::Content {
+            text: text.to_owned(),
+        };
+        self.send_typed(InputEvent::Key { kind }, text.as_bytes())
     }
 
     pub fn set_composing(self: &Arc<Self>, composing: bool) {
@@ -5273,34 +5806,30 @@ impl TerminalMirror {
 
     pub fn paste(&self, text: &str) -> std::result::Result<(), ClientError> {
         let bracketed = self.mode().contains(TerminalModeFlags::BRACKETED_PASTE);
-        self.observe_input(&InputEvent::Paste {
-            text: text.to_owned(),
-        });
-        self.write_typed_bytes(&crate::mappings::encode_paste(text, bracketed))
+        self.send_typed(
+            InputEvent::Paste {
+                text: text.to_owned(),
+            },
+            &crate::mappings::encode_paste(text, bracketed),
+        )
     }
 
-    fn write_typed_bytes(&self, bytes: &[u8]) -> std::result::Result<(), ClientError> {
-        self.write_user_bytes(bytes)?;
-        if self.control().desktop() {
-            self.typed.fetch_add(1, Ordering::Relaxed);
-            (self.shared.waker)();
+    fn send_typed(&self, input: InputEvent, bytes: &[u8]) -> std::result::Result<(), ClientError> {
+        if !self.control().desktop() {
+            return Ok(());
         }
+        self.clear_selection();
+        self.shared
+            .client
+            .typed_input(&self.shared.session_id, input, bytes)?;
+        self.typed.fetch_add(1, Ordering::Relaxed);
+        (self.shared.waker)();
         Ok(())
     }
 
     /// How many keys, typed texts and pastes this mirror has sent.
     pub fn typed_count(&self) -> u64 {
         self.typed.load(Ordering::Relaxed)
-    }
-
-    fn observe_input(&self, input: &InputEvent) {
-        if !self.control().desktop() {
-            return;
-        }
-        let _ = self
-            .shared
-            .client
-            .terminal_observe_input(&self.shared.session_id, input.clone());
     }
 
     pub fn input_reset_guard(&self) -> u64 {
@@ -5333,6 +5862,23 @@ impl TerminalMirror {
     ) -> std::result::Result<(), ClientError> {
         let cell = CellSize::normalized(cell_width, cell_height);
         self.shared.client.terminal_take_back(
+            &self.shared.session_id,
+            cols,
+            rows,
+            cell.width,
+            cell.height,
+        )
+    }
+
+    pub fn reclaim_if_free(
+        &self,
+        cols: u16,
+        rows: u16,
+        cell_width: u16,
+        cell_height: u16,
+    ) -> std::result::Result<bool, ClientError> {
+        let cell = CellSize::normalized(cell_width, cell_height);
+        self.shared.client.terminal_reclaim_if_free(
             &self.shared.session_id,
             cols,
             rows,
@@ -5543,6 +6089,164 @@ impl TerminalMirror {
 
     pub fn selection_type(&self) -> Option<SelectionKind> {
         *self.shared.selection_kind.lock().unwrap()
+    }
+
+    pub fn start_selection_for(
+        &self,
+        pane_id: u64,
+        kind: SelectionKind,
+        point: GridPoint,
+        side: Side,
+    ) {
+        if pane_id == 0 {
+            self.start_selection(kind, point, side);
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(MirrorCommand::StartPaneSelection {
+                pane_id,
+                kind,
+                point,
+                side,
+                reply: tx,
+            })
+            .is_ok()
+        {
+            let _ = rx.recv();
+        }
+        (self.shared.waker)();
+    }
+
+    pub fn update_selection_for(&self, pane_id: u64, point: GridPoint, side: Side) -> bool {
+        if pane_id == 0 {
+            return self.update_selection(point, side);
+        }
+        let (tx, rx) = mpsc::channel();
+        let updated = self
+            .cmd_tx
+            .send(MirrorCommand::UpdatePaneSelection {
+                pane_id,
+                point,
+                side,
+                reply: tx,
+            })
+            .is_ok()
+            && rx.recv().unwrap_or(false);
+        if updated {
+            (self.shared.waker)();
+        }
+        updated
+    }
+
+    pub fn clear_selection_for(&self, pane_id: u64) -> bool {
+        if pane_id == 0 {
+            return self.clear_selection();
+        }
+        let (tx, rx) = mpsc::channel();
+        let cleared = self
+            .cmd_tx
+            .send(MirrorCommand::ClearPaneSelection { pane_id, reply: tx })
+            .is_ok()
+            && rx.recv().unwrap_or(false);
+        if cleared {
+            (self.shared.waker)();
+        }
+        cleared
+    }
+
+    pub fn selection_text_for(&self, pane_id: u64) -> Option<String> {
+        if pane_id == 0 {
+            return self.selection_text();
+        }
+        let (tx, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(MirrorCommand::PaneSelectionText { pane_id, reply: tx })
+            .is_err()
+        {
+            return None;
+        }
+        rx.recv().ok().flatten()
+    }
+
+    pub fn selection_text_if_published_for(&self, pane_id: u64) -> SelectionSeed {
+        if pane_id == 0 {
+            return self.selection_text_if_published();
+        }
+        let (tx, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(MirrorCommand::PaneSelectionSeedIfPublished { pane_id, reply: tx })
+            .is_err()
+        {
+            return SelectionSeed::Ready(None);
+        }
+        rx.recv().unwrap_or(SelectionSeed::Ready(None))
+    }
+
+    pub fn selection_contains_for(&self, pane_id: u64, point: GridPoint) -> bool {
+        if pane_id == 0 {
+            return self.selection_contains(point);
+        }
+        let (tx, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(MirrorCommand::PaneSelectionContains {
+                pane_id,
+                point,
+                reply: tx,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        rx.recv().unwrap_or(false)
+    }
+
+    pub fn primary_selection_owner(&self) -> Option<u64> {
+        let owner = self.shared.primary_selection_owner.load(Ordering::Acquire);
+        (owner != 0).then_some(owner)
+    }
+
+    pub fn selection_type_for(&self, pane_id: u64) -> Option<SelectionKind> {
+        if pane_id == 0 || self.primary_selection_owner() == Some(pane_id) {
+            return self.selection_type();
+        }
+        self.shared
+            .pane_selection_kinds
+            .lock()
+            .unwrap()
+            .get(&pane_id)
+            .copied()
+    }
+
+    pub fn sync_pane_selection_owner(&self, pane_id: u64, interactive: bool) {
+        if pane_id == 0 {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(MirrorCommand::SyncPaneSelectionOwner {
+                pane_id,
+                interactive,
+                reply: tx,
+            })
+            .is_ok()
+        {
+            let _ = rx.recv();
+        }
+        (self.shared.waker)();
+    }
+
+    pub fn demote_primary_selection(&self, pane_id: u64) {
+        self.sync_pane_selection_owner(pane_id, false);
+    }
+
+    pub fn promote_pane_selection(&self, pane_id: u64) {
+        self.sync_pane_selection_owner(pane_id, true);
     }
 
     pub fn cell_is_whitespace(&self, point: GridPoint) -> bool {
@@ -6607,6 +7311,20 @@ impl TerminalBridge {
     }
 
     pub fn handle_event(&self, event: &ClientEvent) {
+        if event.name == "daemon/lagged" {
+            let mirrors = {
+                let sessions = self.sessions.lock().unwrap();
+                for entry in sessions.attaching.values() {
+                    entry.metadata_changed.store(true, Ordering::Release);
+                }
+                sessions.mirrors.values().cloned().collect::<Vec<_>>()
+            };
+            for mirror in mirrors {
+                mirror.shared.request_metadata_refresh(true);
+            }
+            return;
+        }
+
         if event.name == "daemon/reconnected" {
             let generation = {
                 let mut sessions = self.sessions.lock().unwrap();
@@ -6707,6 +7425,15 @@ impl TerminalBridge {
             .mirrors
             .get(session_id)
             .cloned()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_insert_session(&self, session_id: String, mirror: Arc<TerminalMirror>) {
+        self.sessions
+            .lock()
+            .unwrap()
+            .mirrors
+            .insert(session_id, mirror);
     }
 
     pub fn titles(&self) -> HashMap<String, String> {

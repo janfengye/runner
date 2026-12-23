@@ -55,13 +55,23 @@ native reports + hooks + activity → SessionModel → status events and mission
 
 The reader sends output through a channel. The forwarder queues bytes for clients before authoritative parsing so both sides can parse concurrently. To attach, the manager requests an actor snapshot at sequence N and subscribes to subsequent output under one lock. It waits for the snapshot after releasing the lock. Unfinished parser input and synchronized-update state survive the handoff. Queue overflow forces a slow subscriber to resync.
 
+Shell title and local OSC 7 directory changes reach mirrors through `terminal/metadata-changed`. The bridge coalesces these events with `session/updated` and `router/delivery-blocked` on its bounded RPC pool. On `daemon/lagged` it marks pending attaches for reconciliation and refreshes attached mirrors after releasing the sessions lock. Neither push nor pull subscriptions fetch metadata for ordinary output or resize frames.
+
+A failed change, attach, reattach or resync fetch arms the mirror actor’s existing deadline loop. It retries after 50, 150 and 500 ms. Each fresh trigger gets a new retry budget. A delayed success can update older visible state, but only a reply covering the highest failed request sequence clears recovery. A changed result from a retry or resync wakes the app even when the session has no visible pane.
+
 The authoritative model keeps parsing with no viewer attached. Its effects worker handles ordinary terminal queries. A designated local mirror can own Kitty graphics, process the original commands and return replies and cursor effects through the [graphics acknowledgment path](../tech/libghostty-vt.md#viewer-owned-kitty-graphics-and-pixel-geometry). Other mirrors discard generated replies.
 
 GPUI wake batching affects when panes repaint. Session status comes from the daemon’s reducer, which considers native program status, hooks and activity according to the adapter. Output silence alone cannot establish turn completion.
 
 ## Input and resize
 
-The app encodes keys, IME, paste and mouse according to the mirror’s modes. A connection worker routes one-way frames to the session’s input worker. User input passes through the delivery gate, the router reserves delivery, and terminal replies bypass the gate. All three queue their bytes on the same [ordered PTY writer](../../crates/runner-daemon/src/session/manager/input_writer.rs). Callers release session locks before waiting for the writer to finish. An overdue write may still reach the child.
+The desktop app encodes input according to the mirror’s modes. Each local key or paste sends a single one-way `wire::TYPED_INPUT` frame containing the session ID, a length-prefixed JSON observation and the exact PTY bytes. One writer queue slot accepts the entire frame up to the 64 MiB limit including its kind. The connection input worker handles these frames in order with raw `wire::INPUT` and `wire::RESIZE`.
+
+For local sessions, both input kinds hold one `PendingDesktopInput` guard from reader acceptance through handoff to the session’s input queue. Under `terminal_control`, the worker verifies desktop control and queue capacity before updating the draft tracker and enqueuing the complete write. An empty encoded paste updates the tracker without writing. Checked CLI sends see pending input throughout the handoff and until the session worker finishes.
+
+Ordinary printable commits skip idle `set_composing(false)` calls. Genuine IME preedit updates and clears use synchronous `terminal_observe_input` requests. Each waits for an `InputWork::Barrier` queued at request arrival, outside the connection’s `owners` lock. This keeps earlier Enter observations ahead of new compositions. Dispatch holds `owners` during the update to serialize it with disconnect cleanup.
+
+User input passes through the delivery gate, the router reserves delivery, and terminal replies bypass the gate. All three queue their bytes on the same [ordered PTY writer](../../crates/runner-daemon/src/session/manager/input_writer.rs). Callers release session locks before waiting for the writer to finish. An overdue write may still reach the child.
 
 A pane sends a one-way resize immediately. The daemon applies a controller's size to its PTY/model, emits an ordered `Resized` frame to every viewer including the sender, and persists settled geometry. Every mirror adopts its size from the attach snapshot and those frames; a request from a non-controller leaves its size unchanged. Snapshot restoration (binary `ghostty_snapshot_encode` locally, `GhosttyFormatter` VT for companion clients) and live resize preserve parser modes, continuation bytes and wide-character state. Runner retains its own `portable-pty` readers and embeds Ghostty's `libghostty-vt` (`vt-1.0.2`) inside single-owner actor threads.
 

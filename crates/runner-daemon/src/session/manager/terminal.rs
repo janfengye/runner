@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{mpsc, OnceLock};
 
 use runner_core::protocol::terminal::{
-    GraphicsAck, TerminalAttachment, TerminalFrame, TerminalMetadata, TerminalPalette,
+    GraphicsAck, InputEvent, TerminalAttachment, TerminalFrame, TerminalMetadata, TerminalPalette,
     TerminalSubscription, TERMINAL_QUEUE_MAX_BYTES,
 };
 use runner_core::protocol::ClientError;
@@ -77,6 +77,7 @@ impl ControlState {
 pub(super) enum ResizeControl {
     Desktop,
     TakeBack,
+    ReclaimIfFree,
     Browser {
         channel: u64,
         name: String,
@@ -92,6 +93,14 @@ impl ResizeControl {
                 *controller = Controller::Desktop;
                 true
             }
+            Self::ReclaimIfFree => match controller {
+                Controller::None => {
+                    *controller = Controller::Desktop;
+                    true
+                }
+                Controller::Desktop => true,
+                Controller::Browser { .. } => false,
+            },
             Self::Browser {
                 channel,
                 name,
@@ -257,11 +266,16 @@ impl TerminalSubscription for Frames {
     }
 }
 
+#[cfg(test)]
+type BeforeInputWrite = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
 /// Input waiting for a session's terminal input worker, bounded like the PTY input behind it.
 pub(super) struct TerminalInput {
     tx: mpsc::Sender<Vec<u8>>,
     queued: Arc<AtomicUsize>,
     queued_frames: Arc<AtomicUsize>,
+    #[cfg(test)]
+    before_write: BeforeInputWrite,
 }
 impl TerminalInput {
     fn new(tx: mpsc::Sender<Vec<u8>>) -> Self {
@@ -269,17 +283,22 @@ impl TerminalInput {
             tx,
             queued: Arc::default(),
             queued_frames: Arc::default(),
+            #[cfg(test)]
+            before_write: Arc::default(),
         }
     }
     pub(super) fn has_pending(&self) -> bool {
         self.queued.load(Ordering::Acquire) != 0 || self.queued_frames.load(Ordering::Acquire) != 0
     }
-    /// Senders hold terminal control, so the check and the count cannot interleave.
-    fn send(&self, id: &str, bytes: &[u8]) -> Result<()> {
+    fn check_capacity(&self, id: &str, len: usize) -> Result<()> {
         let queued = self.queued.load(Ordering::Acquire);
-        if queued > 0 && queued + bytes.len() > super::input_writer::INPUT_QUEUE_LIMIT {
+        if queued > 0 && queued + len > super::input_writer::INPUT_QUEUE_LIMIT {
             return Err(Error::msg(format!("input queue of session {id} is full")));
         }
+        Ok(())
+    }
+    fn send(&self, id: &str, bytes: &[u8]) -> Result<()> {
+        self.check_capacity(id, bytes.len())?;
         self.queued.fetch_add(bytes.len(), Ordering::AcqRel);
         self.queued_frames.fetch_add(1, Ordering::AcqRel);
         self.tx.send(bytes.to_vec()).map_err(|_| {
@@ -549,6 +568,9 @@ impl TerminalHost for Host {
         if let Some(manager) = self.manager.upgrade() {
             manager.report_input_state(id, observation);
         }
+    }
+    fn live_cwd_changed(&self, id: &str) {
+        self.events.terminal_metadata_changed(id);
     }
     fn set_live_title(&self, id: &str, title: &str) -> HostResult<()> {
         if !self.agent {
@@ -1131,13 +1153,65 @@ impl SessionManager {
         self.queue_terminal_input(id, bytes)
     }
 
+    pub(crate) fn desktop_typed_input(
+        &self,
+        id: &str,
+        input: Option<InputEvent>,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let _control = self.terminal_control.lock().unwrap();
+        let state = self.session_state(id);
+        let Some(mut state) = state
+            .as_ref()
+            .map(|s| s.lock().unwrap())
+            .filter(|s| s.controller == Controller::Desktop)
+        else {
+            if bytes.is_empty() {
+                log::debug!("ignoring empty paste without desktop control for {id}");
+                return Ok(());
+            }
+            return Err(Error::msg("terminal is controlled elsewhere"));
+        };
+        // All senders hold terminal_control. Capacity can only improve between
+        // this check and enqueue, so a rejected Enter cannot submit a draft.
+        if !bytes.is_empty() {
+            state
+                .terminal_input
+                .as_ref()
+                .ok_or_else(|| Error::msg(format!("terminal input unavailable: {id}")))?
+                .check_capacity(id, bytes.len())?;
+        }
+        if state.handle.is_some()
+            && matches!(
+                input,
+                Some(InputEvent::Key { .. } | InputEvent::Paste { .. })
+            )
+        {
+            state
+                .model
+                .note_local_input_observed(crate::session::clock::now());
+        }
+        let model = state.terminal.clone();
+        drop(state);
+        #[cfg(test)]
+        assert!(self.has_pending_desktop_input(id));
+        if let (Some(model), Some(input)) = (model, input) {
+            model.observe_input(&input);
+        }
+        if !bytes.is_empty() {
+            self.queue_terminal_input(id, bytes)?;
+        }
+        #[cfg(test)]
+        assert!(self.has_pending_desktop_input(id));
+        Ok(())
+    }
+
     pub fn observe_terminal_input(
         &self,
         id: &str,
         connection: u64,
-        input: runner_core::protocol::terminal::InputEvent,
+        input: InputEvent,
     ) -> Result<()> {
-        use runner_core::protocol::terminal::InputEvent;
         let mut control = self.terminal_control.lock().unwrap();
         let model = {
             let state = self
@@ -1246,6 +1320,19 @@ impl SessionManager {
             .ok_or_else(|| Error::msg(format!("terminal input unavailable: {id}")))?
             .send(id, bytes)
     }
+    #[cfg(test)]
+    pub(crate) fn before_input_write(&self, id: &str, hook: impl FnOnce() + Send + 'static) {
+        let state = self.session_state(id).unwrap();
+        let state = state.lock().unwrap();
+        *state
+            .terminal_input
+            .as_ref()
+            .unwrap()
+            .before_write
+            .lock()
+            .unwrap() = Some(Box::new(hook));
+    }
+
     pub(super) fn start_terminal_input(
         &self,
         id: &str,
@@ -1256,11 +1343,17 @@ impl SessionManager {
         let input = TerminalInput::new(tx);
         let queued = Arc::clone(&input.queued);
         let queued_frames = Arc::clone(&input.queued_frames);
+        #[cfg(test)]
+        let before_write = input.before_write.clone();
         let id = id.to_owned();
         let worker = thread::Builder::new()
             .name(format!("native-term-input-{id}"))
             .spawn(move || {
                 while let Ok(bytes) = rx.recv() {
+                    #[cfg(test)]
+                    if let Some(hook) = before_write.lock().unwrap().take() {
+                        hook();
+                    }
                     if let Err(error) = model.write_input(&bytes) {
                         events.input_error(&id, &error.to_string());
                     }
@@ -1288,15 +1381,50 @@ impl SessionManager {
         // The sender also adopts the accepted size from the ordered frame stream.
         self.resize_with_cell_size(id, cols, rows, cell_width, cell_height, pool)
     }
+    fn mission_group_session_ids(
+        conn: &rusqlite::Connection,
+        mission_id: &str,
+        fallback_id: &str,
+    ) -> Result<Vec<String>> {
+        let mut ids: Vec<String> = crate::repo::session::roster_rows_for_mission(conn, mission_id)?
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        if let Some(mission_node) =
+            crate::repo::node::find_by_ref(conn, crate::repo::node::NodeType::Mission, mission_id)?
+        {
+            for shell_id in crate::repo::node::drawer_session_ids(&mission_node) {
+                if !ids.contains(&shell_id) {
+                    ids.push(shell_id);
+                }
+            }
+        }
+        if !fallback_id.is_empty() && !ids.iter().any(|existing| existing == fallback_id) {
+            ids.push(fallback_id.to_owned());
+        }
+        Ok(ids)
+    }
+
     pub(super) fn control_group_on_conn(
         conn: &rusqlite::Connection,
         id: &str,
     ) -> Result<(String, Vec<String>)> {
-        let tab = crate::repo::node::find_for_session(conn, id)?;
-        Ok(match tab {
-            Some(tab) => (tab.id.clone(), crate::repo::node::session_ids(&tab)),
-            None => (format!("session:{id}"), vec![id.to_owned()]),
-        })
+        if let Some(tab) = crate::repo::node::find_for_session(conn, id)? {
+            return Ok((tab.id.clone(), crate::repo::node::session_ids(&tab)));
+        }
+        if let Some(mission_id) =
+            crate::repo::session::get_row(conn, id)?.and_then(|row| row.mission_id)
+        {
+            let ids = Self::mission_group_session_ids(conn, &mission_id, id)?;
+            return Ok((format!("mission:{mission_id}"), ids));
+        }
+        if let Some(mission_node) = crate::repo::node::find_mission_for_drawer_session(conn, id)? {
+            if let Some(mission_id) = mission_node.ref_id.as_deref() {
+                let ids = Self::mission_group_session_ids(conn, mission_id, id)?;
+                return Ok((format!("mission:{mission_id}"), ids));
+            }
+        }
+        Ok((format!("session:{id}"), vec![id.to_owned()]))
     }
 
     fn control_group(&self, id: &str, pool: &DbPool) -> Result<(String, Vec<String>)> {
@@ -1341,6 +1469,35 @@ impl SessionManager {
         };
         let controller = control.groups.entry(tab.id.clone()).or_default().clone();
         let ids = crate::repo::node::session_ids(&tab);
+        for id in &ids {
+            control.groups.remove(&format!("session:{id}"));
+        }
+        self.set_group_controller(&ids, "", &controller, &mut control);
+        Ok(())
+    }
+
+    pub(crate) fn reconcile_mission_control(&self, mission_id: &str, pool: &DbPool) -> Result<()> {
+        let mut control = self.terminal_control.lock().unwrap();
+        self.control_group_revision.fetch_add(1, Ordering::AcqRel);
+        let conn = pool.get()?;
+        let group = format!("mission:{mission_id}");
+        let ids = Self::mission_group_session_ids(&conn, mission_id, "")?;
+        let controller = control
+            .groups
+            .entry(group)
+            .or_insert_with(|| {
+                ids.iter()
+                    .filter_map(|other| self.session_state(other))
+                    .find_map(|state| {
+                        let state = state.lock().unwrap();
+                        state
+                            .terminal_input
+                            .as_ref()
+                            .map(|_| state.controller.clone())
+                    })
+                    .unwrap_or_default()
+            })
+            .clone();
         for id in &ids {
             control.groups.remove(&format!("session:{id}"));
         }
@@ -1505,6 +1662,8 @@ impl SessionManager {
         let conn = pool.get()?;
         let ids = if let Some(tab) = crate::repo::node::get(&conn, &group)? {
             crate::repo::node::session_ids(&tab)
+        } else if let Some(mission_id) = group.strip_prefix("mission:") {
+            Self::mission_group_session_ids(&conn, mission_id, id)?
         } else if group == format!("session:{id}") {
             vec![id.to_owned()]
         } else {
@@ -1561,6 +1720,44 @@ impl SessionManager {
             ResizeControl::TakeBack,
             &mut control,
         )
+    }
+
+    pub fn reclaim_terminal_if_free(
+        &self,
+        id: &str,
+        cols: u16,
+        rows: u16,
+        cell_width: u16,
+        cell_height: u16,
+        pool: &Arc<DbPool>,
+    ) -> Result<bool> {
+        let mut control = self.terminal_control.lock().unwrap();
+        let (group, ids) = self.control_group(id, pool)?;
+        if matches!(control.groups.get(&group), Some(Controller::Browser { .. })) {
+            return Ok(false);
+        }
+        let browser_owns_member = ids.iter().any(|member| {
+            self.session_state(member).is_some_and(|state| {
+                let state = state.lock().unwrap();
+                state.terminal.is_some() && matches!(state.controller, Controller::Browser { .. })
+            })
+        });
+        if browser_owns_member {
+            return Ok(false);
+        }
+        control.groups.insert(group, Controller::Desktop);
+        self.set_group_controller(&ids, id, &Controller::Desktop, &mut control);
+        self.resize_controlled(
+            id,
+            cols,
+            rows,
+            cell_width,
+            cell_height,
+            pool,
+            ResizeControl::ReclaimIfFree,
+            &mut control,
+        )?;
+        Ok(true)
     }
     #[allow(clippy::too_many_arguments)]
     pub fn browser_resize(

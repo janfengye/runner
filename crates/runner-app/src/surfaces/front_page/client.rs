@@ -309,6 +309,7 @@ impl FrontPageClient {
             cell_width: 0,
             cell_height: 0,
             take_control: true,
+            passive: false,
         };
         let address = config.address();
         let (client, lifetime) = crate::surfaces::remote_client::transport::RemoteTransport::client(
@@ -1493,7 +1494,7 @@ impl FrontPageClient {
             "startMission",
             ActionRequest::StartMission {
                 id: 0,
-                crew,
+                crew: Some(crew),
                 title,
                 goal,
                 project,

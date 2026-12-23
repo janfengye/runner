@@ -5813,15 +5813,13 @@ fn recv_based_mirror_drop_cancels_idle_reader_and_avoids_self_join_deadlock() {
     let (entered_tx, entered_rx) = mpsc::channel();
     let (meta_entered_tx, meta_entered_rx) = mpsc::channel();
     let (meta_release_tx, meta_release_rx) = mpsc::channel();
-    let cancels = Arc::new(AtomicUsize::new(0));
-    let exited = Arc::new(AtomicBool::new(false));
     let transport = Arc::new(RecvTransport {
         frames: Mutex::new(Some(BlockingRecvFrames {
             rx,
             tx: tx.clone(),
-            cancels: Arc::clone(&cancels),
+            cancels: Arc::default(),
             entered: entered_tx,
-            exited: Arc::clone(&exited),
+            exited: Arc::default(),
         })),
         on_metadata: Mutex::new(None),
     });
@@ -5836,11 +5834,17 @@ fn recv_based_mirror_drop_cancels_idle_reader_and_avoids_self_join_deadlock() {
         let _ = meta_entered_tx.send(());
         let _ = meta_release_rx.recv_timeout(Duration::from_secs(5));
     }));
-    tx.send(Ok(TerminalFrame::Output {
-        seq: 1,
-        bytes: b"hi".to_vec().into(),
-    }))
-    .unwrap();
+    let (next_tx, next_rx) = mpsc::channel();
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let exited = Arc::new(AtomicBool::new(false));
+    *transport.frames.lock().unwrap() = Some(BlockingRecvFrames {
+        rx: next_rx,
+        tx: next_tx,
+        cancels: cancels.clone(),
+        entered: mpsc::channel().0,
+        exited: exited.clone(),
+    });
+    tx.send(Ok(TerminalFrame::Resync)).unwrap();
     meta_entered_rx
         .recv_timeout(Duration::from_secs(5))
         .unwrap();
@@ -9367,10 +9371,25 @@ fn mirror_async_resync_and_metadata_do_not_block_ui_or_shutdown_1626() {
             .unwrap()
             .clone()
             .unwrap();
+        let (drained, drained_rx) = mpsc::channel();
+        mirror.test_set_after_drain_slice(Some(Arc::new(move || {
+            let _ = drained.send(());
+        })));
+        let before = mirror.shared.metadata_state.lock().unwrap().requested_seq;
         assert!(sink(Some(TerminalFrame::Output {
             seq: 11,
             bytes: b"\r\nLIVE_OUTPUT".to_vec().into(),
         })));
+        drained_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            mirror.shared.metadata_state.lock().unwrap().requested_seq,
+            before
+        );
+        assert!(mirror
+            .visible_lines()
+            .iter()
+            .any(|line| line.contains("LIVE_OUTPUT")));
+        mirror.shared.request_metadata_refresh(true);
         meta_entered_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("off-actor metadata refresh must enter transport");
@@ -11492,4 +11511,99 @@ fn push_sink_resync_retains_subscription_until_replacement_and_clears_on_failure
             .expect("Shutdown must drop retained old subscription");
         resync_release_tx.send(()).unwrap();
     }
+}
+
+mod metadata;
+
+#[test]
+fn per_pane_selections_stay_isolated_from_primary_typing_and_preserve_across_handoff() {
+    let mirror = snapshot_mirror(1, &[b"hello world\r\nsecond line"]);
+    let _view = mirror.view();
+
+    let pane_a = 11;
+    let pane_b = 42;
+    mirror.sync_pane_selection_owner(pane_a, true);
+    mirror.sync_pane_selection_owner(pane_b, false);
+    assert_eq!(mirror.primary_selection_owner(), Some(pane_a));
+
+    // Primary pane A selects "hello".
+    mirror.start_selection_for(
+        pane_a,
+        SelectionKind::Simple,
+        GridPoint::new(Line(0), Column(0)),
+        Side::Left,
+    );
+    assert!(mirror.update_selection_for(pane_a, GridPoint::new(Line(0), Column(4)), Side::Right));
+    assert_eq!(mirror.selection_text_for(pane_a).as_deref(), Some("hello"));
+
+    // Passive sibling pane B selects "world".
+    mirror.start_selection_for(
+        pane_b,
+        SelectionKind::Simple,
+        GridPoint::new(Line(0), Column(6)),
+        Side::Left,
+    );
+    assert!(mirror.update_selection_for(pane_b, GridPoint::new(Line(0), Column(10)), Side::Right));
+    assert_eq!(mirror.selection_text_for(pane_b).as_deref(), Some("world"));
+    assert_eq!(
+        mirror.selection_text_for(pane_a).as_deref(),
+        Some("hello"),
+        "passive selection must not overwrite primary selection"
+    );
+
+    let snap = mirror.viewport_snapshot();
+    assert_eq!(snap.primary_selection_owner(), Some(pane_a));
+    assert!(snap
+        .pane_selection(pane_a)
+        .is_some_and(|r| r.contains(GridPoint::new(Line(0), Column(0)))
+            && !r.contains(GridPoint::new(Line(0), Column(6)))));
+    assert!(snap
+        .pane_selection(pane_b)
+        .is_some_and(|r| r.contains(GridPoint::new(Line(0), Column(6)))
+            && !r.contains(GridPoint::new(Line(0), Column(0)))));
+
+    // Primary typing clears only primary pane A; passive pane B retains its selection intact.
+    let _ = mirror.write_user_bytes(b"x");
+    assert_eq!(mirror.selection_text_for(pane_a), None);
+    assert_eq!(mirror.selection_text_for(pane_b).as_deref(), Some("world"));
+    assert!(mirror.selection_contains_for(pane_b, GridPoint::new(Line(0), Column(8))));
+
+    // Re-select "second" in primary pane A.
+    mirror.start_selection_for(
+        pane_a,
+        SelectionKind::Simple,
+        GridPoint::new(Line(1), Column(0)),
+        Side::Left,
+    );
+    assert!(mirror.update_selection_for(pane_a, GridPoint::new(Line(1), Column(5)), Side::Right));
+    assert_eq!(mirror.selection_text_for(pane_a).as_deref(), Some("second"));
+
+    // Paint order 1: A demotes first, then B promotes. Both selections survive intact.
+    mirror.sync_pane_selection_owner(pane_a, false);
+    mirror.sync_pane_selection_owner(pane_b, true);
+    assert_eq!(mirror.primary_selection_owner(), Some(pane_b));
+    assert_eq!(mirror.selection_text_for(pane_b).as_deref(), Some("world"));
+    assert_eq!(mirror.selection_text_for(pane_a).as_deref(), Some("second"));
+
+    // Paint order 2 (reversed / delayed hidden pane): A promotes FIRST while B is still
+    // hidden and has NOT repainted yet; B's selection is saved atomically before slot 0 is
+    // replaced, and B's delayed passive repaint later is a no-op that never clobbers A!
+    mirror.sync_pane_selection_owner(pane_a, true);
+    assert_eq!(mirror.primary_selection_owner(), Some(pane_a));
+    assert_eq!(mirror.selection_text_for(pane_a).as_deref(), Some("second"));
+    assert_eq!(
+        mirror.selection_text_for(pane_b).as_deref(),
+        Some("world"),
+        "demoted owner B must retain its selection immediately even before B repaints"
+    );
+    // Delayed hidden B finally repaints as passive: must NOT demote A's selection into B!
+    mirror.sync_pane_selection_owner(pane_b, false);
+    assert_eq!(mirror.primary_selection_owner(), Some(pane_a));
+    assert_eq!(mirror.selection_text_for(pane_a).as_deref(), Some("second"));
+    assert_eq!(mirror.selection_text_for(pane_b).as_deref(), Some("world"));
+
+    // Clearing passive pane B leaves primary pane A intact.
+    assert!(mirror.clear_selection_for(pane_b));
+    assert_eq!(mirror.selection_text_for(pane_b), None);
+    assert_eq!(mirror.selection_text_for(pane_a).as_deref(), Some("second"));
 }
