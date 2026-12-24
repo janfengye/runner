@@ -789,6 +789,10 @@ impl Channels {
             .map(|entry| entry.route)
     }
 
+    pub fn companion_core(&self) -> Option<Arc<dyn crate::companion::core::Core>> {
+        self.companion.get().cloned()
+    }
+
     pub fn revoke(&mut self, fingerprint: &str) -> Vec<Message> {
         let ids: Vec<_> = self
             .entries
@@ -1312,6 +1316,7 @@ async fn serve(
                         adapter,
                         records.send_credit() > 0,
                         records.output_paced(Instant::now().into_std()),
+                        records.in_flight_cost(),
                     )
                     .await?
                 } else {

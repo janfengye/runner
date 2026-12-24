@@ -667,6 +667,22 @@ impl RemoteHandle {
             .claim_control(computer, session, cols, rows, cell_width, cell_height)
             .await
     }
+    pub async fn remote_terminal_paste_files(
+        &self,
+        computer: String,
+        session: String,
+        files: Vec<runner_core::attachments::AttachmentSource>,
+        cancel: CancellationToken,
+        started_at: Option<tokio::time::Instant>,
+    ) -> Result<u32, runner_core::attachments::RemoteUploadError> {
+        let client = self
+            .client
+            .as_ref()
+            .ok_or(runner_core::attachments::RemoteUploadError::Disconnected)?;
+        client
+            .remote_terminal_paste_files(computer, session, files, cancel, started_at)
+            .await
+    }
     pub fn set_companion_core(&self, core: Arc<dyn crate::companion::core::Core>) {
         let _ = self.companion.set(core);
     }
@@ -839,16 +855,26 @@ impl RemoteHandle {
     }
     pub async fn shutdown(&self) {
         self.pairing_window.close();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        let client_routes = self
+            .client
+            .as_ref()
+            .map(client::Client::snapshot_shutdown_routes);
         self.cancel.cancel();
+        let client_close = async {
+            if let Some(routes) = client_routes {
+                client::Client::finish_shutdown_routes(routes).await;
+            }
+        };
         let mut stopped = self.stopped.clone();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let host_close = tokio::time::timeout_at(deadline, async {
             while !*stopped.borrow_and_update() {
                 if stopped.changed().await.is_err() {
                     break;
                 }
             }
-        })
-        .await;
+        });
+        let (_, _) = tokio::join!(client_close, host_close);
     }
     pub fn owner_gone(&self, owner: u64) {
         if let Some(client) = self.client.clone() {
@@ -867,6 +893,52 @@ impl RemoteHandle {
                 let _ = tx.send(envelope).await;
             });
         }
+    }
+    pub fn report_window_visibility(
+        &self,
+        label: String,
+        computer: Option<String>,
+        focused: Option<String>,
+        visible: Vec<String>,
+    ) {
+        if let Some(client) = &self.client {
+            client.report_window_visibility(label, computer, focused, visible);
+        }
+    }
+    pub fn clear_window_visibility(&self, label: &str) {
+        if let Some(client) = &self.client {
+            client.clear_window_visibility(label);
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn with_test_client(root: PathBuf, events: crate::events::EventChannel) -> Self {
+        let mut handle = Self::default();
+        let signal = Arc::new(liveness::Signal::default());
+        let (_wake_tx, wake_rx) = watch::channel(0u64);
+        let client = client::Client::new(
+            root,
+            Arc::new(store::MemoryStore::default()),
+            handle.status.clone(),
+            events,
+            handle.cancel.child_token(),
+            transport::HttpClient::new(),
+            signal.subscribe_power(),
+            wake_rx,
+            Clock::default(),
+        );
+        handle.client = Some(client);
+        handle
+    }
+    #[cfg(test)]
+    pub(crate) fn desired_stream_priority(
+        &self,
+        computer: &str,
+    ) -> Option<(Vec<String>, Vec<String>)> {
+        let merged = self
+            .client
+            .as_ref()?
+            .desired_stream_priority(computer, None, &[])?;
+        Some((merged.focused, merged.visible))
     }
     async fn status_command(&self, command: Command) -> Result<RemoteStatus, String> {
         match self.request(command).await? {
@@ -1532,6 +1604,9 @@ async fn shutdown_direct_routes_for_config_change(
     if losing_last_active_route {
         pairing_window.close();
         linger.drop_all();
+        if let Some(core) = direct_channels.as_ref().and_then(|c| c.companion_core()) {
+            core.cancel_all_uploads();
+        }
     }
     if !routes_to_close.is_empty()
         && direct_channels
@@ -2841,6 +2916,9 @@ async fn run(
                 runner_core::companion::ClosingReason::RouteDisabled
             } else {
                 linger.0.drop_all();
+                if let Some(core) = inbox.companion.get() {
+                    core.cancel_all_uploads();
+                }
                 runner_core::companion::ClosingReason::Paused
             };
             if let (Some(routes), Some(relay)) = (channels.as_mut(), socket.as_mut()) {

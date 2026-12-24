@@ -58,6 +58,8 @@ pub(super) struct RemotePane {
     pub(in crate::surfaces::remote_client) control_failed: bool,
     pub(super) auto_taken: bool,
     pub(super) was_secondary: bool,
+    pub(super) active_upload_batch: Option<u64>,
+    pub(super) _focus_subscriptions: Vec<Subscription>,
 }
 
 pub(crate) struct RemoteWindow {
@@ -337,10 +339,9 @@ impl RemoteClient {
     pub(crate) fn remote_terminal_interactive(&self, id: &str, cx: &App) -> bool {
         self.workspace.as_ref().is_some_and(|remote| {
             remote.connection == Connection::Connected
-                && remote
-                    .terminals
-                    .get(id)
-                    .is_some_and(|pane| pane.attachment.terminal.control().desktop())
+                && remote.terminals.get(id).is_some_and(|pane| {
+                    !pane.transport.is_passive() && pane.attachment.terminal.control().desktop()
+                })
                 && self
                     .app_store
                     .read(cx)
@@ -712,6 +713,64 @@ impl RemoteClient {
         remote.layouts.get(id)
     }
 
+    pub(crate) fn active_group_upload_target(&self, cx: &App) -> Option<(String, Vec<String>)> {
+        let remote = self.workspace.as_ref()?;
+        let computer = remote.computer.id.clone();
+        let overview = state(&self.app_store, cx)
+            .read(cx)
+            .overviews
+            .get(&computer)
+            .cloned();
+        let mut sessions = Vec::new();
+        let mut push_unique = |id: String| {
+            if !sessions.contains(&id) {
+                sessions.push(id);
+            }
+        };
+        match remote.active.as_ref()? {
+            Item::Tab(tab_id) => {
+                if let Some(layout) = remote.layouts.get(tab_id) {
+                    for id in layout.all_session_ids() {
+                        push_unique(id);
+                    }
+                }
+                if let Some(tab) = overview
+                    .as_ref()
+                    .and_then(|overview| overview.tabs.iter().find(|tab| &tab.id == tab_id))
+                {
+                    collect_overview_pane_sessions(&tab.panes, &mut push_unique);
+                    for shell in &tab.shells {
+                        push_unique(shell.clone());
+                    }
+                }
+            }
+            Item::Mission(mission_id) => {
+                for id in remote
+                    .mission_workspace
+                    .read(cx)
+                    .remote_all_control_sessions(cx)
+                {
+                    push_unique(id);
+                }
+                if let Some(mission) = overview.as_ref().and_then(|overview| {
+                    overview
+                        .missions
+                        .iter()
+                        .find(|mission| &mission.id == mission_id)
+                }) {
+                    for member in &mission.members {
+                        push_unique(member.session.clone());
+                    }
+                    for shell in &mission.shells {
+                        push_unique(shell.clone());
+                    }
+                }
+            }
+            _ => return None,
+        }
+        Some((computer, sessions))
+    }
+
     pub(crate) fn current_subjects(&self) -> Vec<runner_core::protocol::window::Subject> {
         let Some(remote) = self.workspace.as_ref() else {
             return Vec::new();
@@ -741,6 +800,84 @@ impl RemoteClient {
                 }]
             }
             _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn remote_visibility(
+        &self,
+        route: &AppRoute,
+        panes: &crate::surfaces::panes::PaneState,
+        window: &Window,
+        cx: &App,
+    ) -> crate::app_store::RemoteVisibilityUpdate {
+        let Some(remote) = self.workspace.as_ref() else {
+            return crate::app_store::RemoteVisibilityUpdate {
+                computer: None,
+                focused: None,
+                visible: Vec::new(),
+            };
+        };
+        let computer = Some(remote.computer.id.clone());
+        if *route == AppRoute::Settings {
+            return crate::app_store::RemoteVisibilityUpdate {
+                computer,
+                focused: None,
+                visible: Vec::new(),
+            };
+        }
+        let mut visible = Vec::new();
+        match remote.active.as_ref() {
+            Some(Item::Tab(tab_id)) => {
+                if let Some(layout) = self.layout().or_else(|| remote.layouts.get(tab_id)) {
+                    if let Some(leaf) = panes.maximized_leaf(layout) {
+                        if let Some(id) = leaf.session_id.as_ref() {
+                            visible.push(id.clone());
+                        }
+                    } else {
+                        for id in layout.session_ids() {
+                            if !visible.contains(&id) {
+                                visible.push(id);
+                            }
+                        }
+                    }
+                    if layout.drawer_open() {
+                        if let Some(id) = layout.active_drawer_shell() {
+                            if !visible.iter().any(|existing| existing == id) {
+                                visible.push(id.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            Some(Item::Mission(_)) => {
+                let ws = remote.mission_workspace.read(cx);
+                if !ws.rail_effectively_maximized(cx) {
+                    for id in ws.remote_visible_sessions() {
+                        if !visible.contains(&id) {
+                            visible.push(id);
+                        }
+                    }
+                }
+            }
+            None | Some(Item::Launcher | Item::RoleDetail(_) | Item::CrewDetail(_)) => {}
+        }
+        let focused = if window.is_window_active() {
+            visible
+                .iter()
+                .find(|id| {
+                    remote
+                        .terminals
+                        .get(id.as_str())
+                        .is_some_and(|pane| pane.attachment.terminal_focus.is_focused(window))
+                })
+                .cloned()
+        } else {
+            None
+        };
+        crate::app_store::RemoteVisibilityUpdate {
+            computer,
+            focused,
+            visible,
         }
     }
 
@@ -1320,5 +1457,22 @@ impl NativeRoot {
         } else if !shell_titles_changed.is_empty() {
             self.publish_or_coalesce_remote_titles(epoch, shell_titles_changed, cx);
         }
+    }
+}
+
+fn collect_overview_pane_sessions(
+    pane: &runner_core::companion::Pane,
+    push: &mut impl FnMut(String),
+) {
+    match pane {
+        runner_core::companion::Pane::Leaf {
+            session: Some(session),
+        } => push(session.clone()),
+        runner_core::companion::Pane::Split { a, b, .. } => {
+            collect_overview_pane_sessions(a, push);
+            collect_overview_pane_sessions(b, push);
+        }
+        runner_core::companion::Pane::Leaf { session: None }
+        | runner_core::companion::Pane::Unknown(_) => {}
     }
 }

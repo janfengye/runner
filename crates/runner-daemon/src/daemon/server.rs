@@ -317,6 +317,7 @@ async fn serve_with_listener_and_resume(
         result
     });
     let cancel = CancellationToken::new();
+    core.uploads.start_sweepers(cancel.clone());
     let welcome = wire::Welcome {
         exe_sha256: hash,
         pid: std::process::id(),
@@ -371,6 +372,7 @@ async fn serve_with_listener_and_resume(
     core.usage.set_polling_enabled(false);
     core.telemetry.stop();
     cancel.cancel();
+    core.uploads.cancel_all_staging();
     core.remote.shutdown().await;
     let shutdown_core = core.clone();
     let teardown = tokio::task::spawn_blocking(move || -> Result<()> {
@@ -653,7 +655,7 @@ impl Drop for CancelOnDrop {
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DispatchStage {
+pub(crate) enum DispatchStage {
     WaitingForInput,
     Queued,
     Submitted,
@@ -829,6 +831,7 @@ enum InputWork {
 struct QueuedCall {
     input_barrier: Option<tokio::sync::oneshot::Receiver<()>>,
     call: wire::Call,
+    arrived: tokio::time::Instant,
     timeout: Option<Duration>,
     deadline: Option<tokio::time::Instant>,
 }
@@ -1070,7 +1073,21 @@ struct ConnectionWindows {
 }
 
 impl ConnectionWindows {
+    #[cfg(test)]
     fn dispatch(&self, request: Request) -> Option<Response> {
+        self.dispatch_with_context(
+            request,
+            CancellationToken::new(),
+            tokio::time::Instant::now(),
+        )
+    }
+
+    fn dispatch_with_context(
+        &self,
+        request: Request,
+        request_cancel: CancellationToken,
+        arrived: tokio::time::Instant,
+    ) -> Option<Response> {
         #[cfg(test)]
         let scope_buf = format!("core:{}", self.core.app_data_dir.display());
         #[cfg(test)]
@@ -1079,7 +1096,7 @@ impl ConnectionWindows {
         let scope = "";
         let method = request.method_name();
         let timer = crate::slow_stage::StageClock::start(scope);
-        let response = self.dispatch_inner(request);
+        let response = self.dispatch_inner(request, request_cancel, arrived);
         let elapsed = timer.elapsed();
         let id = self.id;
         let cancelled = response.is_none();
@@ -1097,7 +1114,12 @@ impl ConnectionWindows {
         response
     }
 
-    fn dispatch_inner(&self, request: Request) -> Option<Response> {
+    fn dispatch_inner(
+        &self,
+        request: Request,
+        request_cancel: CancellationToken,
+        arrived: tokio::time::Instant,
+    ) -> Option<Response> {
         if matches!(
             request,
             Request::terminal_observe_input { .. }
@@ -1180,6 +1202,25 @@ impl ConnectionWindows {
         if let Request::files_unwatch { root } = request {
             self.core.files.unwatch(self.id, &root);
             return Some(Response::files_unwatch(Ok(())));
+        }
+        if let Request::remote_terminal_paste_files {
+            computer,
+            session,
+            files,
+        } = request
+        {
+            if self.closed.is_cancelled() {
+                return None;
+            }
+            let result = super::block_on(self.core.remote.remote_terminal_paste_files(
+                computer,
+                session,
+                files,
+                request_cancel,
+                Some(arrived),
+            ))
+            .map_err(ClientError::upload);
+            return Some(Response::remote_terminal_paste_files(result));
         }
         if let Request::remote_overview { computer } = request {
             return Some(Response::remote_overview(
@@ -1266,6 +1307,7 @@ impl ConnectionWindows {
             Request::window_register { label }
             | Request::window_take_control { label, .. }
             | Request::report_subjects { label, .. }
+            | Request::remote_report_visibility { label, .. }
             | Request::mark_focused { label }
             | Request::mark_blurred { label }
             | Request::unregister { label }
@@ -1284,6 +1326,9 @@ impl ConnectionWindows {
             return Some(match request {
                 Request::window_take_control { .. } => Response::window_take_control(error),
                 Request::report_subjects { .. } => Response::report_subjects(error),
+                Request::remote_report_visibility { .. } => {
+                    Response::remote_report_visibility(error)
+                }
                 Request::mark_focused { .. } => Response::mark_focused(error),
                 Request::mark_blurred { .. } => Response::mark_blurred(error),
                 Request::unregister { .. } => Response::unregister(error),
@@ -1294,7 +1339,12 @@ impl ConnectionWindows {
         if matches!(request, Request::unregister { .. }) {
             owners.remove(label);
         } else {
-            owners.insert(label.clone(), self.id);
+            let previous_owner = owners.insert(label.clone(), self.id);
+            if matches!(request, Request::window_register { .. })
+                && previous_owner.is_some_and(|owner| owner != self.id)
+            {
+                self.core.remote.clear_window_visibility(label);
+            }
         }
         Some(match request {
             Request::report_subjects {
@@ -1337,6 +1387,7 @@ impl ConnectionWindows {
                 return true;
             }
             self.core.windows.unregister(label);
+            self.core.remote.clear_window_visibility(label);
             false
         });
         self.core.broadcast_focus_map();
@@ -1517,6 +1568,7 @@ fn spawn_connection_request_with_timer<F>(
     let id = queued.call.id;
     let method = queued.call.request.method_name();
     let path = runner_core::protocol::socket::request_path(&queued.call.request);
+    let arrived = queued.arrived;
     let timeout = queued.timeout;
     let deadline = queued.deadline;
     let request = queued.call.request;
@@ -1525,6 +1577,7 @@ fn spawn_connection_request_with_timer<F>(
         if cancel.is_cancelled() {
             return;
         }
+        let request_cancel = cancel.child_token();
         tokio::pin!(timer);
         // Wait before dispatch takes owners. A stopped input worker drops the
         // sender, leaving no preceding frames to wait for.
@@ -1557,6 +1610,7 @@ fn spawn_connection_request_with_timer<F>(
             let mut work = tokio::task::spawn_blocking({
                 let windows = windows.clone();
                 let cancel = cancel.clone();
+                let request_cancel = request_cancel.clone();
                 move || {
                     if cancel.is_cancelled() {
                         return DispatchOutcome::Closed;
@@ -1568,13 +1622,14 @@ fn spawn_connection_request_with_timer<F>(
                     if let Some(obs) = observer.as_ref() {
                         obs(id, DispatchStage::Entered);
                     }
-                    let outcome = match windows.dispatch(request) {
-                        Some(response) => match response_frame(id, response) {
-                            Ok(frame) => DispatchOutcome::Reply(frame),
-                            Err(_) => DispatchOutcome::Closed,
-                        },
-                        None => DispatchOutcome::Closed,
-                    };
+                    let outcome =
+                        match windows.dispatch_with_context(request, request_cancel, arrived) {
+                            Some(response) => match response_frame(id, response) {
+                                Ok(frame) => DispatchOutcome::Reply(frame),
+                                Err(_) => DispatchOutcome::Closed,
+                            },
+                            None => DispatchOutcome::Closed,
+                        };
                     #[cfg(test)]
                     if let Some(obs) = observer.as_ref() {
                         obs(id, DispatchStage::Finished);
@@ -1588,8 +1643,12 @@ fn spawn_connection_request_with_timer<F>(
             }
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return,
+                _ = cancel.cancelled() => {
+                    request_cancel.cancel();
+                    return;
+                }
                 _ = &mut timer, if deadline.is_some() => {
+                    request_cancel.cancel();
                     timeout_frame_and_log(windows.id, id, method, path.as_deref(), timeout.unwrap_or_default()).ok()
                 }
                 result = &mut work => match result {
@@ -2226,7 +2285,12 @@ async fn connection_with_limits_inner(
                                 }
                                 continue;
                             }
-                            let input_barrier = matches!(call.request, Request::terminal_observe_input { .. }).then(|| {
+                            let input_barrier = matches!(
+                                call.request,
+                                Request::terminal_observe_input { .. }
+                                    | Request::remote_terminal_paste_files { .. }
+                            )
+                            .then(|| {
                                 let (tx, rx) = tokio::sync::oneshot::channel();
                                 let _ = input_tx.send(InputWork::Barrier(tx));
                                 rx
@@ -2234,6 +2298,7 @@ async fn connection_with_limits_inner(
                             let queued = QueuedCall {
                                 input_barrier,
                                 call,
+                                arrived,
                                 timeout,
                                 deadline,
                             };
@@ -2647,6 +2712,38 @@ pub(crate) async fn remote_test_connection(
     id: u64,
     cancel: CancellationToken,
 ) -> Result<()> {
+    remote_test_connection_inner(stream, core, id, Default::default(), cancel).await
+}
+
+#[cfg(test)]
+pub(crate) async fn remote_test_connection_with_observer(
+    stream: crate::ipc::IpcStream,
+    core: AppCore,
+    id: u64,
+    observer: Arc<dyn Fn(u64, DispatchStage) + Send + Sync>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    remote_test_connection_inner(
+        stream,
+        core,
+        id,
+        ConnectionRequestLimits {
+            dispatch_observer: Some(observer),
+            ..Default::default()
+        },
+        cancel,
+    )
+    .await
+}
+
+#[cfg(test)]
+async fn remote_test_connection_inner(
+    stream: crate::ipc::IpcStream,
+    core: AppCore,
+    id: u64,
+    limits: ConnectionRequestLimits,
+    cancel: CancellationToken,
+) -> Result<()> {
     let windows = Arc::new(ConnectionWindows {
         core: core.clone(),
         owners: Arc::new(Mutex::default()),
@@ -2654,7 +2751,7 @@ pub(crate) async fn remote_test_connection(
         closed: CancellationToken::new(),
     });
     let (_tx, report) = tokio::sync::watch::channel(None);
-    connection(
+    connection_with_limits(
         stream,
         core,
         wire::Welcome {
@@ -2668,6 +2765,7 @@ pub(crate) async fn remote_test_connection(
         true,
         windows,
         report,
+        limits,
     )
     .await
 }

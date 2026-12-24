@@ -255,7 +255,7 @@ impl Fixture {
             store.clone(),
             status_rx,
             events.clone(),
-            cancel.clone(),
+            cancel.child_token(),
             transport::HttpClient::new(),
             signal.subscribe_power(),
             wake_released_rx,
@@ -561,6 +561,16 @@ struct TestCore {
     resume_notify: tokio::sync::Notify,
     input_notify: tokio::sync::Notify,
     fork_calls: AtomicU32,
+    upload_start_count: AtomicU32,
+    upload_start_gate: StdMutex<Option<ActionGate>>,
+    upload_chunk_gate: StdMutex<Option<ActionGate>>,
+    upload_paste_gate: StdMutex<Option<ActionGate>>,
+    upload_cancel_ids: StdMutex<Vec<String>>,
+    upload_cancel_notify: tokio::sync::Notify,
+    upload_paste_admitted: tokio::sync::Notify,
+    upload_paste_count_override: StdMutex<Option<u32>>,
+    upload_paste_error_override: StdMutex<Option<(c::ErrorCode, &'static str)>>,
+    last_attach_channel: AtomicU64,
 }
 struct ActionGate {
     fork_only: bool,
@@ -739,6 +749,7 @@ impl crate::companion::core::Core for TestCore {
         channel: u64,
     ) -> crate::companion::core::Result<crate::companion::core::Attachment> {
         self.attaches.fetch_add(1, Ordering::Relaxed);
+        self.last_attach_channel.store(channel, Ordering::SeqCst);
         if let Some(core) = self.backend.get() {
             return core.clone().attach(target, history, channel);
         }
@@ -843,6 +854,106 @@ impl crate::companion::core::Core for TestCore {
         if let Some(core) = self.backend.get() {
             core.release_channel(channel);
         }
+        self.upload_cancel_notify.notify_waiters();
+    }
+    fn upload_start(
+        &self,
+        channel: u64,
+        request: c::UploadStartRequest,
+    ) -> crate::companion::core::Result<c::UploadStartResult> {
+        self.upload_start_count.fetch_add(1, Ordering::SeqCst);
+        let gate = self.upload_start_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.entered.send(());
+            let _ = gate.release.recv();
+        }
+        if let Some(core) = self.backend.get() {
+            return core.upload_start(channel, request);
+        }
+        Ok(c::UploadStartResult {
+            upload_id: format!("fake-upload-{}", request.id),
+            chunk_size: runner_core::attachments::UPLOAD_CHUNK_SIZE as u32,
+        })
+    }
+    fn upload_chunk(
+        &self,
+        channel: u64,
+        request: c::UploadChunkRequest,
+    ) -> crate::companion::core::Result<()> {
+        let gate = self.upload_chunk_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.entered.send(());
+            let _ = gate.release.recv();
+        }
+        if let Some(core) = self.backend.get() {
+            return core.upload_chunk(channel, request);
+        }
+        Ok(())
+    }
+    fn upload_cancel(
+        &self,
+        channel: u64,
+        request: c::UploadCancelRequest,
+    ) -> crate::companion::core::Result<()> {
+        self.upload_cancel_ids
+            .lock()
+            .unwrap()
+            .push(request.upload_id.clone());
+        let res = if let Some(core) = self.backend.get() {
+            core.upload_cancel(channel, request)
+        } else {
+            Ok(())
+        };
+        self.upload_cancel_notify.notify_waiters();
+        res
+    }
+    fn terminal_paste_uploads(
+        &self,
+        channel: u64,
+        request: c::TerminalPasteUploadsRequest,
+        received_at: Duration,
+    ) -> crate::companion::core::Result<c::TerminalPasteUploadsResult> {
+        let gate = self.upload_paste_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.entered.send(());
+            let _ = gate.release.recv();
+        }
+        if let Some((code, msg)) = self.upload_paste_error_override.lock().unwrap().take() {
+            return Err(crate::companion::core::Failure(code, msg, None));
+        }
+        let mut res = if let Some(core) = self.backend.get() {
+            core.terminal_paste_uploads(channel, request, received_at)
+        } else {
+            Ok(c::TerminalPasteUploadsResult {
+                count: request.uploads.len() as u32,
+            })
+        };
+        if let Ok(ok) = &mut res {
+            if let Some(override_count) = self.upload_paste_count_override.lock().unwrap().take() {
+                ok.count = override_count;
+            }
+            self.upload_paste_admitted.notify_waiters();
+        }
+        res
+    }
+    fn upload_clock_mono(&self) -> Duration {
+        if let Some(core) = self.backend.get() {
+            core.upload_clock_mono()
+        } else {
+            Duration::ZERO
+        }
+    }
+    fn cancel_channel_uploads(&self, channel: u64) {
+        if let Some(core) = self.backend.get() {
+            core.cancel_channel_uploads(channel);
+        }
+        self.upload_cancel_notify.notify_waiters();
+    }
+    fn cancel_all_uploads(&self) {
+        if let Some(core) = self.backend.get() {
+            core.cancel_all_uploads();
+        }
+        self.upload_cancel_notify.notify_waiters();
     }
 }
 
@@ -2973,6 +3084,9 @@ async fn ipc_slow_resync_through_terminal_mirror_keeps_the_final_snapshot_after_
 
 #[path = "action_tests.rs"]
 mod action_tests;
+
+#[path = "upload_tests.rs"]
+mod upload_tests;
 
 #[tokio::test]
 async fn an_open_route_reports_the_round_trip_of_its_pings_and_stays_connected() {
@@ -18761,5 +18875,423 @@ mod lan_route_tests {
             .await
             .expect("fresh Tailscale route must serve traffic cleanly");
         drop(term);
+    }
+
+    #[tokio::test]
+    async fn active_upload_defers_voluntary_higher_route_upgrade_between_chunks() {
+        let fixture = DualFixture::new(true).await;
+        let (tx, rx) = oneshot::channel();
+        fixture
+            .service
+            .tx
+            .send(DualCmd::EnableTailscale(tx))
+            .unwrap();
+        rx.await.unwrap();
+        let link = fixture.open_link_tri(false, true, true);
+        fixture.client.pair_link(link).await.unwrap();
+        fixture.drop_client_routes();
+
+        // Start on Relay (Tailscale initially unreachable), attach terminal.
+        *fixture.service.tailscale_behavior.lock().unwrap() = DirectBehavior::Refused;
+        let mut events = fixture.client.0.events.subscribe();
+        let term = fixture
+            .client
+            .attach(RemoteTerminal {
+                computer: fixture.host_fp.clone(),
+                session: "session".into(),
+                cols: 80,
+                rows: 24,
+                cell_width: 0,
+                cell_height: 0,
+                take_control: true,
+                passive: false,
+            })
+            .await
+            .unwrap();
+        // Fake::attach reports host-desktop control; grant control to this attached channel so
+        // the client stream observes Desktop (`Controller::You`) before starting an upload.
+        let ch = fixture.core.last_attach_channel.load(Ordering::SeqCst);
+        fixture.core.streams.lock().unwrap()[0]
+            .send(TerminalFrame::Resized {
+                seq: 11,
+                cols: 80,
+                rows: 24,
+                cell_width: 0,
+                cell_height: 0,
+                controller: TerminalController::Browser {
+                    channel: ch,
+                    name: "client".into(),
+                },
+            })
+            .unwrap();
+        let (term, frame) = receive_terminal(term).await;
+        assert!(matches!(
+            frame,
+            TerminalFrame::Resized {
+                controller: TerminalController::Desktop,
+                ..
+            }
+        ));
+        let handle = fixture.client.active_route(&fixture.host_fp).unwrap();
+        let relay_gen = handle.generation();
+        assert_eq!(handle.active_route(), Some(RouteKind::Relay));
+
+        // Create a 2-chunk file (96 KiB) and arm `upload_between_chunks_gate` so we pause
+        // cleanly between chunk 1 and chunk 2 while no chunk RPC is pending!
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("two-chunks.bin");
+        std::fs::write(&file_path, vec![b'x'; 96 * 1024]).unwrap();
+        let between_gate = TestGate::new();
+        *fixture
+            .client
+            .0
+            .hooks
+            .upload_between_chunks_gate
+            .lock()
+            .unwrap() = Some(between_gate.clone());
+
+        let client = fixture.client.clone();
+        let fp = fixture.host_fp.clone();
+        let upload_task = tokio::spawn(async move {
+            client
+                .remote_terminal_paste_files(
+                    fp,
+                    "session".into(),
+                    vec![runner_core::attachments::AttachmentSource::new(
+                        file_path, false,
+                    )],
+                    CancellationToken::new(),
+                    None,
+                )
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), between_gate.entered())
+            .await
+            .expect("upload must pause between chunks");
+
+        // Now pause the clock to drive the upgrade check deterministically while paused between chunks.
+        tokio::time::pause();
+        *fixture.service.tailscale_behavior.lock().unwrap() = DirectBehavior::Live;
+        let ts_opens_before = fixture.service.tailscale_opens.load(Ordering::Relaxed);
+        fixture.network_tx.send_modify(|v| *v += 1);
+        advance_live(5).await;
+
+        assert_eq!(
+            handle.generation(),
+            relay_gen,
+            "voluntary higher-route upgrade must be deferred between chunks while active_uploads > 0"
+        );
+        assert_eq!(handle.active_route(), Some(RouteKind::Relay));
+        assert_eq!(
+            fixture.service.tailscale_opens.load(Ordering::Relaxed),
+            ts_opens_before,
+            "must not dial voluntary higher-route probe during an active upload"
+        );
+
+        // Resume clock and release upload -> completes cleanly on Relay, releasing active_uploads -> upgrade proceeds!
+        tokio::time::resume();
+        between_gate.release();
+        let count = tokio::time::timeout(Duration::from_secs(5), upload_task)
+            .await
+            .expect("upload task must complete")
+            .unwrap()
+            .expect("upload must succeed on Relay");
+        assert_eq!(count, 1);
+
+        fixture
+            .wait_connected(&mut events, RouteKind::Tailscale)
+            .await;
+        assert_eq!(handle.active_route(), Some(RouteKind::Tailscale));
+        drop(term);
+    }
+
+    #[tokio::test]
+    async fn stream_priority_merges_windows_clears_on_switch_or_return_and_resends_on_replaced() {
+        let fixture = DualFixture::new(true).await;
+        let (prio_tx, mut prio_rx) = mpsc::unbounded_channel();
+        *fixture.client.0.hooks.stream_priority_sent.lock().unwrap() = Some(prio_tx);
+        let mut events = fixture.client.0.events.subscribe();
+
+        // Generic remote_request rejects raw streamPriority messages.
+        let rejected = fixture
+            .client
+            .request(
+                fixture.host_fp.clone(),
+                c::ClientMessage::StreamPriority(c::StreamPriorityRequest {
+                    id: 1,
+                    focused: vec!["s1".into()],
+                    visible: vec!["s1".into()],
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            rejected.message.contains("Stream priority"),
+            "unexpected rejection: {}",
+            rejected.message
+        );
+
+        let link = fixture.open_link(true, true);
+        fixture.client.pair_link(link).await.unwrap();
+
+        // Background attention follow alone (All Hosts style) must not mark sessions visible or
+        // send an unsolicited streamPriority.
+        fixture
+            .client
+            .follow(fixture.host_fp.clone(), 1, true)
+            .await
+            .unwrap();
+        fixture
+            .client
+            .overview(fixture.host_fp.clone())
+            .await
+            .unwrap();
+        let g1 = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let ev = events.recv().await.unwrap();
+                if ev.name == "remote/connection"
+                    && ev.payload["state"].as_str() == Some("connected")
+                    && ev.payload["route"].as_str() == Some("lan")
+                {
+                    break ev.payload["generation"].as_u64().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("initial LAN connected");
+        // Complete an overview round trip on the connected route as a deterministic processing
+        // barrier before asserting no unsolicited streamPriority was dispatched.
+        fixture
+            .client
+            .overview(fixture.host_fp.clone())
+            .await
+            .unwrap();
+        assert!(
+            prio_rx.try_recv().is_err(),
+            "All Hosts follow alone must not send streamPriority"
+        );
+
+        // Window A views (s1 focused, s2 visible).
+        fixture.client.report_window_visibility(
+            "win-a".into(),
+            Some(fixture.host_fp.clone()),
+            Some("s1".into()),
+            vec!["s1".into(), "s2".into()],
+        );
+        let first = tokio::time::timeout(Duration::from_secs(3), prio_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            first,
+            (g1, vec!["s1".into()], vec!["s1".into(), "s2".into()])
+        );
+
+        // Window B views (s2, s3) blurred -> multi-window union keeps s1 focused and merges visible.
+        fixture.client.report_window_visibility(
+            "win-b".into(),
+            Some(fixture.host_fp.clone()),
+            None,
+            vec!["s2".into(), "s3".into()],
+        );
+        let merged = tokio::time::timeout(Duration::from_secs(3), prio_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            merged,
+            (
+                g1,
+                vec!["s1".into()],
+                vec!["s1".into(), "s2".into(), "s3".into()]
+            )
+        );
+
+        // Window A hides s2 and switches to s4 -> s2 stays visible via Window B.
+        fixture.client.report_window_visibility(
+            "win-a".into(),
+            Some(fixture.host_fp.clone()),
+            Some("s4".into()),
+            vec!["s4".into()],
+        );
+        let kept = tokio::time::timeout(Duration::from_secs(3), prio_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            kept,
+            (
+                g1,
+                vec!["s4".into()],
+                vec!["s2".into(), "s3".into(), "s4".into()]
+            )
+        );
+
+        // Seamless LAN -> Relay replacement (replaced = true) must re-send merged priority on g2.
+        let (tx, rx) = oneshot::channel();
+        fixture.service.tx.send(DualCmd::DisableLan(tx)).unwrap();
+        rx.await.unwrap();
+        let g2 = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let ev = events.recv().await.unwrap();
+                if ev.name == "remote/connection"
+                    && ev.payload["state"].as_str() == Some("connected")
+                    && ev.payload["route"].as_str() == Some("relay")
+                {
+                    assert_eq!(ev.payload["replaced"].as_bool(), Some(true));
+                    break ev.payload["generation"].as_u64().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("seamless Relay connected");
+        assert!(g2 > g1);
+        let resent_g2 = tokio::time::timeout(Duration::from_secs(3), prio_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            resent_g2,
+            (
+                g2,
+                vec!["s4".into()],
+                vec!["s2".into(), "s3".into(), "s4".into()]
+            )
+        );
+
+        // Window B switches to a different host -> drops s2 & s3 from prior host immediately.
+        fixture.client.report_window_visibility(
+            "win-b".into(),
+            Some("other-host".into()),
+            Some("other-s".into()),
+            vec!["other-s".into()],
+        );
+        let after_switch = tokio::time::timeout(Duration::from_secs(3), prio_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_switch, (g2, vec!["s4".into()], vec!["s4".into()]));
+
+        // Window A returns to local (computer = None) -> clears prior host to empty sets.
+        fixture
+            .client
+            .report_window_visibility("win-a".into(), None, None, Vec::new());
+        let cleared = tokio::time::timeout(Duration::from_secs(3), prio_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleared, (g2, Vec::new(), Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn stream_priority_is_gated_by_welcome_feature_and_resends_on_reconnect() {
+        // 1. Older host without terminalPriority never receives streamPriority.
+        let old_features: Vec<_> = crate::companion::FEATURES
+            .iter()
+            .copied()
+            .filter(|feature| *feature != c::TERMINAL_PRIORITY_FEATURE)
+            .collect();
+        let old_fixture = Fixture::with_host(Arc::new(MemoryStore::default()), &old_features).await;
+        let (old_tx, mut old_rx) = mpsc::unbounded_channel();
+        *old_fixture
+            .client
+            .0
+            .hooks
+            .stream_priority_sent
+            .lock()
+            .unwrap() = Some(old_tx);
+        let old_host_id = old_fixture.relay.hosts.lock().unwrap()[0].id.clone();
+        old_fixture.pair().await;
+        old_fixture.client.report_window_visibility(
+            "main".into(),
+            Some(old_host_id.clone()),
+            Some("s1".into()),
+            vec!["s1".into()],
+        );
+        // Both initial connect and a subsequent live visibility update must emit zero
+        // streamPriority frames; each completed overview round trip acts as a route barrier.
+        let _ = old_fixture
+            .client
+            .overview(old_host_id.clone())
+            .await
+            .unwrap();
+        old_fixture.client.report_window_visibility(
+            "main".into(),
+            Some(old_host_id.clone()),
+            Some("s2".into()),
+            vec!["s2".into()],
+        );
+        let _ = old_fixture.client.overview(old_host_id).await.unwrap();
+        assert!(
+            old_rx.try_recv().is_err(),
+            "older host without terminalPriority must receive zero streamPriority frames"
+        );
+
+        // 2. Capable host receives streamPriority on initial connect and again after reconnect.
+        let fixture = Fixture::new().await;
+        let host_id = fixture.relay.hosts.lock().unwrap()[0].id.clone();
+        let (prio_tx, mut prio_rx) = mpsc::unbounded_channel();
+        *fixture.client.0.hooks.stream_priority_sent.lock().unwrap() = Some(prio_tx);
+        let mut events = fixture.client.0.events.subscribe();
+        fixture.pair().await;
+        fixture
+            .client
+            .follow(host_id.clone(), 1, true)
+            .await
+            .unwrap();
+        fixture.client.report_window_visibility(
+            "main".into(),
+            Some(host_id.clone()),
+            Some("s1".into()),
+            vec!["s1".into()],
+        );
+        // Raw streamPriority must be rejected on generic remote_request.
+        let raw_err = fixture
+            .client
+            .request(
+                host_id.clone(),
+                c::ClientMessage::StreamPriority(c::StreamPriorityRequest {
+                    id: 1,
+                    focused: vec!["s1".into()],
+                    visible: vec!["s1".into()],
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            raw_err.to_string().contains("window visibility"),
+            "expected generic remote_request to reject StreamPriority, got: {raw_err}"
+        );
+
+        let _ = fixture.client.overview(host_id).await.unwrap();
+        let (g1, f1, v1) = tokio::time::timeout(Duration::from_secs(3), prio_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((f1, v1), (vec!["s1".into()], vec!["s1".into()]));
+
+        // Drop the relay connection -> client reconnects and re-sends streamPriority on g2 > g1.
+        fixture.drop_route().await;
+        let g2 = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let ev = events.recv().await.unwrap();
+                if ev.name == "remote/connection"
+                    && ev.payload["state"].as_str() == Some("connected")
+                {
+                    let generation = ev.payload["generation"].as_u64().unwrap();
+                    if generation > g1 {
+                        break generation;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("reconnected generation");
+        let resent = tokio::time::timeout(Duration::from_secs(3), prio_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resent, (g2, vec!["s1".into()], vec!["s1".into()]));
     }
 }

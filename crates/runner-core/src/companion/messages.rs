@@ -21,7 +21,12 @@ pub enum ClientMessage {
     TakeControl(ViewportRequest),
     Viewport(ViewportRequest),
     Detach(SessionRequest),
+    StreamPriority(StreamPriorityRequest),
     Ping(PingRequest),
+    UploadStart(UploadStartRequest),
+    UploadChunk(UploadChunkRequest),
+    UploadCancel(UploadCancelRequest),
+    TerminalPasteUploads(TerminalPasteUploadsRequest),
     #[serde(untagged)]
     Unknown(UnknownRequest),
     #[serde(untagged)]
@@ -48,7 +53,12 @@ impl ClientMessage {
             Self::Input(r) => r.id,
             Self::TakeControl(r) | Self::Viewport(r) => r.id,
             Self::Detach(r) => r.id,
+            Self::StreamPriority(r) => r.id,
             Self::Ping(r) => r.id,
+            Self::UploadStart(r) => r.id,
+            Self::UploadChunk(r) => r.id,
+            Self::UploadCancel(r) => r.id,
+            Self::TerminalPasteUploads(r) => r.id,
             Self::Unknown(r) => r.id,
             Self::Action(r) => r.id(),
         })
@@ -65,7 +75,12 @@ impl ClientMessage {
             Self::Input(r) => r.id = value,
             Self::TakeControl(r) | Self::Viewport(r) => r.id = value,
             Self::Detach(r) => r.id = value,
+            Self::StreamPriority(r) => r.id = value,
             Self::Ping(r) => r.id = value,
+            Self::UploadStart(r) => r.id = value,
+            Self::UploadChunk(r) => r.id = value,
+            Self::UploadCancel(r) => r.id = value,
+            Self::TerminalPasteUploads(r) => r.id = value,
             Self::Unknown(r) => r.id = value,
             Self::Action(r) => r.set_id(value),
         }
@@ -157,7 +172,38 @@ impl ClientMessage {
                 cellWidth: Option<u16> => "an unsigned 16-bit integer or null",
                 cellHeight: Option<u16> => "an unsigned 16-bit integer or null"),
             "detach" => decode!(Detach, session: String => "a string"),
+            "streamPriority" => {
+                let message = decode!(StreamPriority,
+                    focused: Vec<String> => "an array of strings",
+                    visible: Vec<String> => "an array of strings")?;
+                if let Self::StreamPriority(ref request) = message {
+                    if request.focused.len() > super::STREAM_PRIORITY_MAX_SESSIONS {
+                        return Err(Self::bad_request(
+                            id,
+                            "streamPriority: field focused must contain at most 256 entries.",
+                        ));
+                    }
+                    if request.visible.len() > super::STREAM_PRIORITY_MAX_SESSIONS {
+                        return Err(Self::bad_request(
+                            id,
+                            "streamPriority: field visible must contain at most 256 entries.",
+                        ));
+                    }
+                }
+                Ok(message)
+            }
             "ping" => decode!(Ping),
+            "uploadStart" => decode!(UploadStart, name: String => "a string",
+                size: u64 => "an unsigned 64-bit integer",
+                mediaType: Option<String> => "a string or null",
+                terminalSession: Option<String> => "a string or null"),
+            "uploadChunk" => decode!(UploadChunk, uploadId: String => "a string",
+                offset: u64 => "an unsigned 64-bit integer",
+                data: TerminalBytes => "standard padded base64"),
+            "uploadCancel" => decode!(UploadCancel, uploadId: String => "a string"),
+            "terminalPasteUploads" => decode!(TerminalPasteUploads,
+                session: String => "a string",
+                uploads: Vec<String> => "an array of strings"),
             name if super::ActionRequest::NAMES.contains(&name) => {
                 serde_json::from_value(value.clone())
                     .map(Self::Action)
@@ -409,10 +455,78 @@ pub struct SessionRequest {
     pub session: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamPriorityRequest {
+    pub id: u64,
+    pub focused: Vec<String>,
+    pub visible: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PingRequest {
     pub id: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadStartRequest {
+    pub id: u64,
+    pub name: String,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_session: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadChunkRequest {
+    pub id: u64,
+    pub upload_id: String,
+    pub offset: u64,
+    pub data: TerminalBytes,
+}
+
+impl std::fmt::Debug for UploadChunkRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UploadChunkRequest")
+            .field("id", &self.id)
+            .field("upload_id", &self.upload_id)
+            .field("offset", &self.offset)
+            .field("bytes", &self.data.0.len())
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadCancelRequest {
+    pub id: u64,
+    pub upload_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalPasteUploadsRequest {
+    pub id: u64,
+    pub session: String,
+    pub uploads: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadStartResult {
+    pub upload_id: String,
+    pub chunk_size: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalPasteUploadsResult {
+    pub count: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

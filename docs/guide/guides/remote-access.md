@@ -6,7 +6,7 @@ Control Runner on your Mac, Windows, or Linux computers from another desktop or 
 
 ## Three connection routes
 
-Enable any combination of routes under **Settings → Remote access → Allow connections to this computer**. With all three off, nothing on this computer can be reached remotely.
+Use the switches under **Settings → Remote access → Allow connections to this computer** to turn **Local network** and **Tailscale** on or off independently, or click **Sign in** on **Runner relay**. With all three off, nothing on this computer can be reached remotely and **Pair a device** stays unavailable until at least one route is listening or signed in and active. While a direct route is listening, click **Listening** on its tile to open the details menu to copy addresses or change the shared direct port.
 
 | Route | Account required | Best for | Notes |
 | --- | --- | --- | --- |
@@ -34,8 +34,19 @@ Terminal control applies to an entire tab—including all panes in a split tab�
 - When the controlling terminal's grid differs from a passive pane's size, Runner frames the exact active grid cleanly—pinning smaller grids with a subtle inner border and diagonal hatch over unused margin space, and softening wider or taller grids with a smooth edge fade and hidden-column or hidden-row count.
 - When the remote viewer leaves or disconnects, Runner preserves the remote grid briefly so fast reconnects resume seamlessly; switching to the tab, clicking a pane, bringing the host window forward, or clicking **Fit here** automatically reclaims and refits the whole tab or mission on the host desktop.
 - While a remote connection is reconnecting, paused, or offline, cached panes remain visible at full opacity with an **Offline** control bar and **Take control** disabled until the connection recovers.
+- When multiple remote panes or tabs are streaming over a slow link, Runner automatically prioritizes the focused terminal pane ahead of background panes without dropping output from visible splits—no setting is required.
 
 Terminal images stay on the host computer; remote terminals display text only.
+
+## Paste images and files into remote terminals
+
+Paste screenshots (**⌘V** on macOS, **Ctrl+V** on Windows and Linux, or **Edit → Paste**), paste copied files, or drag local files onto any interactive remote terminal—including direct chats, split panes, mission member terminals, and drawer shells. Runner uploads the files over the encrypted remote channel to the host, leaves the host clipboard untouched, and pastes the quoted host paths in order as one paste (translating paths for WSL2 sessions on Windows hosts) without pressing Enter for you.
+
+- **Limits:** Up to 8 items per paste or drop, 10 MiB per file, and 32 MiB per batch. Clipboard images are encoded as PNG and regular files keep their original bytes; invalid images, directories, and oversized batches are rejected before anything is uploaded.
+- **While uploading:** If an upload runs past 300 ms, Runner shows a progress toast until it finishes. Typing, Enter, IME commits, text pastes, and a second upload in that terminal—as well as explicit **Take control** (button or passive Enter) from another local window on the same remote tab or mission—are rejected immediately with one wait notice and never queued or replayed, so click **Take control** again after the paste settles. Selection, copy, scrolling, resizing, sibling panes, unrelated tabs or missions, host takeover, and automatic handoff if the owning window leaves keep working.
+- **Uncertain outcomes:** If the connection drops or times out after the commit may have reached the host, Runner reports *Paste unconfirmed. Check the terminal before trying again.* and never retries automatically.
+- **Retention and cleanup:** Uploaded files are stored privately on the host under `<app_data_dir>/remote-uploads/terminal/<session_id>/` (`0600` on Unix) so they survive turns and resumes for up to 24 hours, subject to a 256 MiB oldest-first cap across terminal uploads. Archiving or deleting a session removes its uploads immediately.
+- **Agent file access and older hosts:** Agents read the staged path with their existing session permissions; sandboxed runtimes keep their normal rules and may prompt for approval or be unable to read outside the workspace. Against an older host without upload support, plain text paste keeps working while image or file paste asks you to update the host instead of pasting local paths.
 
 ## Remote worktrees and missions
 
@@ -45,11 +56,11 @@ On a capable host, the launcher also exposes **Checkout** inside Git repositorie
 
 ## Operate remote missions from the CLI
 
-Once computers are paired, scripts and agents outside a mission can discover accessible nodes with `runner node list` (alias `runner nodes`) and inspect a remote computer's projects, crews, roles, and runtimes with `runner node show <node>`. Pass the global `--node <node>` flag (by name, fingerprint, unique hex prefix, or `local`) to `runner mission list`, `show`, `start` (including `--worktree [--base]`), `add-role`, `remove-role`, `stop`, `resume`, and `archive`—see [Drive Runner from agents](drive-runner-from-agents.md#operate-paired-remote-nodes).
+Once computers are paired, scripts and agents outside a mission can discover accessible nodes with `runner node list` (alias `runner nodes`) and inspect a remote computer's projects, crews, roles, and runtimes with `runner node show <node>`. Pass the global `--node <node>` flag (by name, fingerprint, unique hex prefix, or `local`) to `runner mission list`, `show`, `start` (including `--worktree [--base]`), `add-role`, `remove-role`, `stop`, `resume`, `archive`, `link --chat <session>` (requiring a known direct chat ID in the same project on that host, since `runner node show` does not list remote chats), and `unlink`—see [Drive Runner from agents](drive-runner-from-agents.md#operate-paired-remote-nodes).
 
 ## Pause, revoke, or reset
 
-- **Turn off one route:** Click **Listening** or **Connected** on any route tile in **Settings → Remote access** to pause it. Active viewers automatically stay connected on any remaining enabled route. Turning off all incoming routes stops other devices from reaching this computer while still letting you connect out to other hosts.
+- **Turn off one route:** Switch **Local network** or **Tailscale** off on its tile in **Settings → Remote access**, or select **Connected → Pause Runner relay** on **Runner relay**. Active viewers automatically stay connected on any remaining enabled route. Turning off all incoming routes stops other devices from reaching this computer and disables **Pair a device**, while still letting you connect out to other hosts.
 - **Forget vs. Revoke:** **Forget** removes this computer's outgoing key for another host; **Revoke incoming access** (or `runner remote revoke <fingerprint>`) removes another device's incoming trust to this computer. Neither stops running agents.
 - **Reset remote access:** Creates a fresh host identity and fingerprint, clears the relay PIN, closes any open pairing window, unpairs all devices, and signs out of the relay—leaving your agents and sessions untouched.
 
