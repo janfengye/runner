@@ -10,7 +10,7 @@
 
 ## 动态、附件与收件箱推送
 
-**动态（Feed）** 在持久日志中记录消息、结构化提问、回答和生命周期事件。通过底部输入框指挥团队——以 `@` 开头选择收件人标签（仅唤醒指定成员），或不选收件人直接广播。在本地任务中，可以粘贴截图、拖入文件或点击 **添加文件（Attach files）**（最多 8 项，单张图片上限 10 MiB）。
+**动态（Feed）** 在持久日志中记录消息、结构化提问、回答和生命周期事件。通过底部输入框指挥团队——以 `@` 开头选择收件人标签（仅唤醒指定成员），或不选收件人直接广播。在本地任务中，可以粘贴截图、拖入文件或点击 **添加文件（Attach files）**（最多 8 项，单张图片上限 10 MiB）；消息与问题卡片中指向工作区文件的 Markdown 图片引用也会直接内联渲染（点击未加链接的图片可全尺寸查看），远程图片链接则保持为替代文本标签而不自动拉取。
 
 当成员使用 `runner ask` 提问时，在消息流的问题卡片上直接选择答案（也可点击 **忽略（Dismiss）** 清除提醒而不回复，需要时点击 **重新打开（Reopen）**）。有新消息到达时，Runner 会直接向收件人终端推送 `[inbox]` 通知；如果终端输入框中留有未发送草稿而暂缓了投递，窗格会显示 **收件箱等待中（Inbox waiting）**，便于你先发送或清空草稿，或点击 **立即投递（Deliver now）**（未发送的草稿可能会随通知一并提交）。
 
@@ -33,6 +33,6 @@ Runner 会跟踪任务的实时状态——**工作中（Working）**、**需要
 
 - **停止 / 恢复 / 重新启动：** 可停止整个任务，或在 **会话** 面板中操作单个槽位。**恢复** 续接已保存对话；对槽位执行 **重新启动** 则按当前角色配置开启全新对话。
 - **归档 / 还原：** 归档会停止运行中的成员并将任务移至 **设置 → 已归档**（若清空了 Runner 创建的干净 `.worktrees/` 文件夹，会提供删除文件夹并保留分支的选项）。停止或归档绝不会撤销仓库修改。
-- **已配对远程节点：** 在任务外可使用 `runner node list` 查看已配对电脑、用 `runner node show <node>` 查看其项目、小队、角色与运行时，并通过 `runner --node <node> mission list|show|start|add-role|remove-role|stop|resume|archive|link|unlink` 在远程主机上启动和管理任务（`mission link` 需通过 `--chat <session>` 指定目标主机同一项目中已知的直接聊天 ID，因为 `runner node show` 不会列出远程聊天；见[操作已配对的远程节点](../guides/drive-runner-from-agents.md#操作已配对的远程节点)）。
+- **已配对远程节点：** 在任务外可使用 `runner node list` 查看已配对电脑、用 `runner node show <node>` 查看其项目、小队、角色与运行时、用 `runner --node <node> session list|start|show` 查找或启动主机直接聊天，并通过 `runner --node <node> mission list|show|start|add-role|remove-role|stop|resume|archive|link|unlink` 在远程主机上启动和管理任务（`mission link` 需通过 `--chat <session>` 指定目标主机同一项目中的直接聊天 ID；见[操作已配对的远程节点](../guides/drive-runner-from-agents.md#操作已配对的远程节点)）。
 
 实用团队工作流见[编排机制](../orchestration/how-it-works.md)与[编排模式](../orchestration/patterns.md)。

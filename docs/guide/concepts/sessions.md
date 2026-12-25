@@ -10,13 +10,13 @@ Agent sessions report **Working**, **Idle**, **Needs you** (approval or question
 
 Click a chat pane's **Title ▾**—or press **⌘I** / **Ctrl+Shift+I**—to open its Info popover: runtime, model, effort, worktree or working directory, active Claude account (when applicable), `session_key`, and (for role chats) the role's system prompt. On Windows WSL2 sessions, Info also shows the Linux distribution, host path, and Linux working directory.
 
-From a shell or another agent, use `runner session` (`start`, `list`, `show`, `capture`, `send`, `send-key`, `stop`, `resume`, `restart`, `archive`, `unarchive`, `rename`, `pin`, `unpin`, `fork`). See [Find and capture a live session](../guides/drive-runner-from-agents.md#find-and-capture-a-live-session).
+From a shell or another agent, use `runner session` (`start`, `list`, `show`, `capture`, `send`, `send-key`, `stop`, `resume`, `restart`, `archive`, `unarchive`, `rename`, `pin`, `unpin`, `fork`). Outside a mission, add `--node <node>` to target a paired remote computer for `start`, `list`, `show`, `stop`, `resume`, `restart`, `archive`, `rename`, `pin`, `unpin`, and `fork` (archived discovery, `unarchive`, and terminal I/O remain local). See [Find and capture a live session](../guides/drive-runner-from-agents.md#find-and-capture-a-live-session) and [Operate paired remote nodes](../guides/drive-runner-from-agents.md#operate-paired-remote-nodes).
 
 ## Terminal links and images
 
 Hover any URL or file path and **⌘-click** / **Ctrl-click** to open it: web URLs open in your browser, and local file paths (including `:line`, `(line,col)`, and `#Lline` suffixes) open in the right sidebar under **Runner preview** (the default) or in your chosen external editor—configurable in [Settings → General → File links](../guides/appearance.md#file-links).
 
-Local terminals display inline images from programs using the Kitty graphics protocol (such as `kitten icat` or `chafa`), including animations, and support pixel-accurate mouse reporting. Hold **Shift** to bypass program mouse capture for local text selection and scrolling. Remote terminals display text only, and inline images do not survive reattaching after closing the app.
+Local terminals display inline images from programs using the Kitty graphics protocol (such as `kitten icat` or `chafa`), including animations, and support pixel-accurate mouse reporting. When a program captures the mouse, hold **Shift** and drag to select text or use **Shift+Wheel** to scroll through the terminal's history. Remote terminals display text only, and inline images do not survive reattaching after closing the app.
 
 ## Lifecycle actions
 
