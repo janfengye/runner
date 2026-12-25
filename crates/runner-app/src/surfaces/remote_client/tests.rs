@@ -68,6 +68,7 @@ pub(crate) struct Fake {
     enrolls: AtomicUsize,
     pub(crate) computers: Mutex<Vec<Computer>>,
     overview: Mutex<Overview>,
+    overviews: Mutex<HashMap<String, Overview>>,
     local_usage: Mutex<runner_core::protocol::usage::UsageSnapshot>,
     overview_calls: AtomicUsize,
     follow_push: AtomicBool,
@@ -97,6 +98,7 @@ pub(crate) struct Fake {
     fail_directory: AtomicBool,
     fail_follow_error: Mutex<Option<String>>,
     fail_overview_error: Mutex<Option<String>>,
+    fail_overview_computers: Mutex<HashSet<String>>,
     overview_gates: Mutex<HashMap<String, mpsc::Receiver<()>>>,
     overview_started: Mutex<Option<mpsc::Sender<String>>>,
     directory_gate: Mutex<Option<mpsc::Receiver<()>>>,
@@ -205,6 +207,13 @@ impl Fake {
         *self.fail_overview_error.lock().unwrap() = error.map(str::to_owned);
     }
 
+    pub(crate) fn set_computer_offline(&self, computer: &str) {
+        self.fail_overview_computers
+            .lock()
+            .unwrap()
+            .insert(computer.to_owned());
+    }
+
     pub(crate) fn queue_result(&self, kind: &str, result: Result<serde_json::Value, ClientError>) {
         self.action_results
             .lock()
@@ -241,6 +250,67 @@ impl Fake {
             "remote/overview",
             serde_json::json!({"computer":computer, "overview":data}),
         );
+    }
+
+    pub(crate) fn set_per_computer_overview(&self, computer: &str, data: Overview) {
+        self.overviews
+            .lock()
+            .unwrap()
+            .insert(computer.to_owned(), data.clone());
+        self.emit(
+            "remote/overview",
+            serde_json::json!({"computer":computer, "overview":data}),
+        );
+    }
+
+    pub(crate) fn follows(&self) -> Vec<(String, bool)> {
+        self.follows.lock().unwrap().clone()
+    }
+
+    pub(crate) fn clear_follows(&self) {
+        self.follows.lock().unwrap().clear();
+    }
+
+    pub(crate) fn clear_action_requests(&self) {
+        self.action_requests.lock().unwrap().clear();
+    }
+
+    pub(crate) fn action_requests_for(&self, computer: &str) -> Vec<serde_json::Value> {
+        self.action_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(host, _)| host == computer)
+            .map(|(_, req)| req.clone())
+            .collect()
+    }
+
+    pub(crate) fn gate_action(&self, kind: &str) -> (mpsc::Sender<()>, mpsc::Receiver<String>) {
+        let (release_tx, release_rx) = mpsc::channel();
+        let (started_tx, started_rx) = mpsc::channel();
+        self.action_gates
+            .lock()
+            .unwrap()
+            .insert(kind.to_owned(), release_rx);
+        *self.action_started.lock().unwrap() = Some(started_tx);
+        (release_tx, started_rx)
+    }
+
+    pub(crate) fn set_computers(&self, computers: Vec<Computer>) {
+        *self.computers.lock().unwrap() = computers;
+    }
+
+    pub(crate) fn set_controller(&self, controller: TerminalController) {
+        *self.controller.lock().unwrap() = controller;
+    }
+
+    fn overview_for(&self, computer: &str) -> Overview {
+        self.overviews
+            .lock()
+            .unwrap()
+            .get(computer)
+            .cloned()
+            .unwrap_or_else(|| self.overview.lock().unwrap().clone())
     }
 
     pub(crate) fn add_computer(&self, computer: Computer) {
@@ -314,7 +384,7 @@ impl Transport for Fake {
                         return Ok(Response::remote_follow(Err(ClientError::msg(err))));
                     }
                     if self.follow_push.load(Ordering::SeqCst) {
-                        self.emit("remote/overview", serde_json::json!({"computer":computer,"overview":self.overview.lock().unwrap().clone()}));
+                        self.emit("remote/overview", serde_json::json!({"computer":computer,"overview":self.overview_for(&computer)}));
                     }
                 }
                 Response::remote_follow(Ok(()))
@@ -324,7 +394,17 @@ impl Transport for Fake {
                 if let Some(err) = self.fail_overview_error.lock().unwrap().clone() {
                     return Ok(Response::remote_overview(Err(ClientError::msg(err))));
                 }
-                let overview = self.overview.lock().unwrap().clone();
+                if self
+                    .fail_overview_computers
+                    .lock()
+                    .unwrap()
+                    .contains(&computer)
+                {
+                    return Ok(Response::remote_overview(Err(ClientError::msg(
+                        "computer is offline",
+                    ))));
+                }
+                let overview = self.overview_for(&computer);
                 let gate = self.overview_gates.lock().unwrap().remove(&computer);
                 if let Some(gate) = gate {
                     if let Some(started) = self.overview_started.lock().unwrap().as_ref() {
@@ -795,6 +875,7 @@ pub(crate) fn fixture(
         enrolls: AtomicUsize::new(0),
         computers: Mutex::new(computers()),
         overview: Mutex::new(overview()),
+        overviews: Mutex::default(),
         overview_calls: AtomicUsize::new(0),
         follow_push: AtomicBool::new(false),
         events: Mutex::default(),
@@ -823,6 +904,7 @@ pub(crate) fn fixture(
         fail_directory: AtomicBool::new(false),
         fail_follow_error: Mutex::default(),
         fail_overview_error: Mutex::default(),
+        fail_overview_computers: Mutex::default(),
         overview_gates: Mutex::default(),
         overview_started: Mutex::default(),
         directory_gate: Mutex::default(),
@@ -24011,6 +24093,226 @@ fn remote_visibility_excludes_maximized_siblings_and_settings_and_keeps_focused_
                     comp.is_none() && focused.is_none() && visible.is_empty()
                 },
             )
+        },
+    );
+}
+
+#[test]
+fn paused_hidden_remote_shell_tab_surfaces_fresh_overview_titles() {
+    use runner_core::protocol::terminal::TerminalFrame;
+    use std::time::Duration;
+
+    let _theme = crate::theme_snapshot::ThemeGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (store, fake, _) = fixture(&mut cx, temp.path());
+
+    let mut data: Overview = serde_json::from_value(serde_json::json!({
+        "projects": [],
+        "tabs": [
+            {
+                "id": "tab-shell",
+                "project": null,
+                "name": "",
+                "pinned": false,
+                "panes": {"session": "shell-s"},
+                "shells": []
+            },
+            {
+                "id": "tab-other",
+                "project": null,
+                "name": "",
+                "pinned": false,
+                "panes": {"session": "chat-s"},
+                "shells": []
+            }
+        ],
+        "missions": [],
+        "sessions": {
+            "shell-s": {
+                "kind": "shell",
+                "title": "newsboat",
+                "defaultTitle": "zsh",
+                "titlePinned": false,
+                "runtime": null,
+                "status": "working",
+                "unread": false
+            },
+            "chat-s": {
+                "kind": "chat",
+                "title": "Other tab",
+                "runtime": "codex",
+                "status": "working",
+                "unread": false
+            }
+        }
+    }))
+    .unwrap();
+    fake.set_overview(data.clone());
+
+    let window = add_window(&mut cx, &store, temp.path(), "hidden-shell-title");
+    window.update(&mut cx, choose_host).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    visual.update(|window, _| window.activate_window());
+
+    wait_until(&mut visual, "remote shell mirror attached", |visual| {
+        visual.executor().advance_clock(Duration::from_millis(4));
+        visual.run_until_parked();
+        window
+            .read_with(visual, |root, _| {
+                root.remote_client
+                    .workspace()
+                    .and_then(|ws| ws.terminals.get("shell-s"))
+                    .is_some_and(|pane| pane.attachment.terminal.viewer_count() > 0)
+            })
+            .unwrap()
+    });
+    let shell_sender_idx = {
+        let attaches = fake.attaches.lock().unwrap();
+        attaches
+            .iter()
+            .position(|req| req.session == "shell-s")
+            .expect("shell-s attach recorded")
+    };
+    fake.frame_entries.lock().unwrap()[shell_sender_idx]
+        .recv()
+        .unwrap();
+
+    // 1. While Tab 1 is visible, live OSC 2 title wins in both pane header and sidebar.
+    fake.frame_senders.lock().unwrap()[shell_sender_idx]
+        .send(Ok(TerminalFrame::Output {
+            seq: fake.next_seq(),
+            bytes: b"\x1b]2;vim\x1b\\".to_vec().into(),
+        }))
+        .unwrap();
+    wait_until(
+        &mut visual,
+        "visible shell shows live OSC 2 title",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(4));
+            visual.run_until_parked();
+            visual.debug_bounds("PANE_TITLE:vim").is_some()
+                && visual.debug_bounds("SIDEBAR_ITEM_TITLE:vim").is_some()
+        },
+    );
+
+    // 2. Switch to Tab 2 so Tab 1 (shell-s) becomes hidden and paused (no more Output frames).
+    window
+        .update(&mut visual, |root, _, cx| {
+            root.select_remote_item(workspace::Item::Tab("tab-other".into()), cx);
+        })
+        .unwrap();
+    wait_until(
+        &mut visual,
+        "tab-other active and shell-s hidden",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(4));
+            visual.run_until_parked();
+            fake.visibility_reports
+                .lock()
+                .unwrap()
+                .last()
+                .is_some_and(|(_, comp, _, visible)| {
+                    comp.as_deref() == Some("host") && visible == &["chat-s"]
+                })
+        },
+    );
+
+    // 3. Push a shell-title-only Overview update while Tab 1 is paused:
+    //    sidebar MUST surface the fresh Overview title ("htop"), not stale cached "vim".
+    data.sessions.get_mut("shell-s").unwrap().title = "htop".into();
+    fake.set_overview(data.clone());
+    wait_until(
+        &mut visual,
+        "paused hidden shell tab surfaces fresh Overview title in sidebar",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(4));
+            visual.run_until_parked();
+            visual.debug_bounds("SIDEBAR_ITEM_TITLE:htop").is_some()
+                && visual.debug_bounds("SIDEBAR_ITEM_TITLE:vim").is_none()
+        },
+    );
+
+    // 4. A delayed pre-pause OSC 2 frame arriving on the hidden mirror must NEVER override
+    //    the fresh Overview title ("htop") or persist in cached live_title, even with NO
+    //    additional Overview push.
+    fake.frame_senders.lock().unwrap()[shell_sender_idx]
+        .send(Ok(TerminalFrame::Output {
+            seq: fake.next_seq(),
+            bytes: b"\x1b]2;trailing-stale\x1b\\TRAILING_MARKER"
+                .to_vec()
+                .into(),
+        }))
+        .unwrap();
+    wait_until(
+        &mut visual,
+        "delayed pre-pause hidden frame processed without overriding Overview title",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(4));
+            visual.run_until_parked();
+            let processed_and_cleared = window
+                .read_with(visual, |root, cx| {
+                    let mirror_has_marker = root
+                        .remote_client
+                        .workspace()
+                        .and_then(|ws| ws.terminals.get("shell-s"))
+                        .is_some_and(|pane| {
+                            let text: String = pane
+                                .attachment
+                                .terminal
+                                .viewport_snapshot()
+                                .view()
+                                .visible_cells()
+                                .map(|cell| cell.c())
+                                .collect();
+                            text.contains("TRAILING_MARKER")
+                                && pane.attachment.terminal.live_title().is_none()
+                        });
+                    mirror_has_marker && root.attached_title("shell-s", cx).is_none()
+                })
+                .unwrap();
+            processed_and_cleared
+                && visual.debug_bounds("SIDEBAR_ITEM_TITLE:htop").is_some()
+                && visual
+                    .debug_bounds("SIDEBAR_ITEM_TITLE:trailing-stale")
+                    .is_none()
+        },
+    );
+
+    // 5. Switching back to Tab 1 immediately shows the fresh Overview title ("htop")
+    //    without flickering back to stale cached mirror titles, and new live OSC 2 takes over.
+    window
+        .update(&mut visual, |root, _, cx| {
+            root.select_remote_item(workspace::Item::Tab("tab-shell".into()), cx);
+        })
+        .unwrap();
+    wait_until(
+        &mut visual,
+        "switching back to Tab 1 renders fresh Overview title immediately",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(4));
+            visual.run_until_parked();
+            visual.debug_bounds("PANE_TITLE:htop").is_some()
+                && visual.debug_bounds("SIDEBAR_ITEM_TITLE:htop").is_some()
+                && visual.debug_bounds("PANE_TITLE:trailing-stale").is_none()
+                && visual.debug_bounds("PANE_TITLE:vim").is_none()
+        },
+    );
+
+    fake.frame_senders.lock().unwrap()[shell_sender_idx]
+        .send(Ok(TerminalFrame::Output {
+            seq: fake.next_seq(),
+            bytes: b"\x1b]2;less\x1b\\".to_vec().into(),
+        }))
+        .unwrap();
+    wait_until(
+        &mut visual,
+        "live OSC 2 resumes winning once Tab 1 is visible again",
+        |visual| {
+            visual.executor().advance_clock(Duration::from_millis(4));
+            visual.run_until_parked();
+            visual.debug_bounds("PANE_TITLE:less").is_some()
+                && visual.debug_bounds("SIDEBAR_ITEM_TITLE:less").is_some()
         },
     );
 }

@@ -26,6 +26,14 @@ A green dot on a remote computer's row (and on the **Computers** footer button) 
 
 You can also open paired computers from **Runner for iOS** ([TestFlight](https://testflight.apple.com/join/CRdfZzmS)) or **Runner for Android** ([APK](https://github.com/yicheng47/runner-android/releases/latest)).
 
+## Supervise every host in All Hosts
+
+Once at least one remote computer is paired, **All Hosts** appears in the left sidebar view switcher (and in the **⌘.** / **Ctrl+.** view cycle). It groups **This computer** first, online paired computers next, and unreachable computers collapsed at the bottom—omitting paired phones and computers whose outgoing routes are **Turned off**.
+
+- **Switch sessions without switching windows:** Click any local or remote row to open that tab or mission in the main workspace while the left sidebar stays on **All Hosts**. Remote panes prefix the host name in the pane header, reuse the read-only control bar when another device owns control, and mirror that host's weekly usage and connection quality tint in the footer.
+- **Start tabs on any host:** Click the top **+** button or press **⌘N** / **Ctrl+N** to open a new tab targeting the currently viewed pane's host (falling back to **This computer**), then use the trailing **Host** chip inside the launcher's Search or Goal header—or `Tab` into it—to switch to any online paired computer while reloading its projects, roles, and crews (and keeping any typed mission goal draft). You can also right-click any online host header and choose **New tab on `<host>`**.
+- **Host menu & customization:** Right-click any paired host header to **Switch window to `<host>`**, **Open in new window**, jump to **Routes & settings…**, or **Hide from All Hosts**. Configure which hosts appear (**Hosts** dropdown), enable the optional cross-host **Pinned section**, or adjust the **Status** filter in **Settings → Left sidebar → All Hosts**.
+
 ## Take and return terminal control
 
 Terminal control applies to an entire tab—including all panes in a split tab—or an entire mission, including all running member terminals and drawer shells. While another device controls a terminal, every passive viewer continues streaming live output at full opacity behind a slim inline control bar (**Controlled on {device} · Read-only**) so two devices never send competing input or resize commands. Mission **Feed** stays unlocked and usable even while a remote device controls mission terminals.
@@ -34,7 +42,7 @@ Terminal control applies to an entire tab—including all panes in a split tab�
 - When the controlling terminal's grid differs from a passive pane's size, Runner frames the exact active grid cleanly—pinning smaller grids with a subtle inner border and diagonal hatch over unused margin space, and softening wider or taller grids with a smooth edge fade and hidden-column or hidden-row count.
 - When the remote viewer leaves or disconnects, Runner preserves the remote grid briefly so fast reconnects resume seamlessly; switching to the tab, clicking a pane, bringing the host window forward, or clicking **Fit here** automatically reclaims and refits the whole tab or mission on the host desktop.
 - While a remote connection is reconnecting, paused, or offline, cached panes remain visible at full opacity with an **Offline** control bar and **Take control** disabled until the connection recovers.
-- When multiple remote panes or tabs are streaming over a slow link, Runner automatically prioritizes the focused terminal pane ahead of background panes without dropping output from visible splits—no setting is required.
+- When multiple remote panes or tabs are active over a slow link, Runner automatically prioritizes the focused terminal pane ahead of other visible splits and pauses live terminal output on hidden background tabs (while keeping controller leases, exit status, and shell titles up to date), catching up seamlessly when you switch back—no setting is required.
 
 Terminal images stay on the host computer; remote terminals display text only.
 
