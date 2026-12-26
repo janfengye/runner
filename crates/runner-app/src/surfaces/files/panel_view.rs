@@ -100,14 +100,55 @@ pub(super) struct Picker {
     _observe: Subscription,
 }
 
-pub(crate) type PeerRootBeginFn = Rc<dyn Fn(&mut App) -> Option<(u64, u64)>>;
-pub(crate) type PeerRootCommitFn = Rc<dyn Fn((u64, u64), &FilesRootOutcome, &mut App) -> bool>;
+#[derive(Clone, Debug)]
+pub(crate) struct PeerRootRequest {
+    pub(crate) token: (u64, u64),
+    pub(crate) batch: crate::surfaces::panes::PathResolutionBatch,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PeerRootCommit {
+    pub(crate) origin: gpui::EntityId,
+    pub(crate) token: (u64, u64),
+    pub(crate) outcome: FilesRootOutcome,
+    pub(crate) resolved_root: Option<PathBuf>,
+    pub(crate) resolved_batch: crate::surfaces::panes::ResolvedPathBatch,
+}
+
+pub(crate) type PeerRootBeginFn = Rc<dyn Fn(&mut App) -> Option<PeerRootRequest>>;
+pub(crate) type PeerRootCommitFn = Rc<dyn Fn(&PeerRootCommit, &mut App) -> gpui::Task<bool>>;
 
 #[derive(Clone)]
 pub(crate) struct PeerRootSelectCallback {
     pub(crate) begin: PeerRootBeginFn,
     pub(crate) commit: PeerRootCommitFn,
 }
+impl PeerRootSelectCallback {
+    pub(crate) fn accept<T: 'static>(
+        callback: Option<&Self>,
+        token: Option<(u64, u64)>,
+        outcome: &FilesRootOutcome,
+        resolved_root: &Option<PathBuf>,
+        resolved_batch: crate::surfaces::panes::ResolvedPathBatch,
+        cx: &mut Context<T>,
+    ) -> gpui::Task<bool> {
+        match (callback, token) {
+            (Some(cb), Some(token)) => (cb.commit)(
+                &PeerRootCommit {
+                    origin: cx.entity_id(),
+                    token,
+                    outcome: outcome.clone(),
+                    resolved_root: resolved_root.clone(),
+                    resolved_batch,
+                },
+                cx,
+            ),
+            (None, None) => gpui::Task::ready(true),
+            _ => gpui::Task::ready(false),
+        }
+    }
+}
+
 pub(crate) type PeerTreeFilterCallback = Rc<dyn Fn(Option<String>, &mut App)>;
 pub(crate) type PeerFinderReturnCallback = Rc<dyn Fn(FocusHandle, &mut Window, &mut App)>;
 
@@ -131,15 +172,12 @@ pub(crate) struct FilesView {
     /// Bumped per root change sent, so only the latest one's reply applies.
     root_change: u64,
     pub(super) shown: bool,
-    watched: Option<PathBuf>,
+    pub(super) watch: super::watch::WatchRegistration,
     watched_wsl_stopped: bool,
     /// Monotonic counter bumped on watch subscription/unwatch and every applied
     /// status so a late baseline `files_watched_status` reply cannot overwrite a
     /// newer status event or manual/lag `files_status` reply.
     watch_status_seq: u64,
-    /// The last watch or unwatch sent; each waits for the one before, so an
-    /// unwatch never overtakes the watch it undoes.
-    watch_chain: Option<Task<()>>,
     /// The last root sent; each waits for the one before, so the daemon saves
     /// the roots in the order they were chosen.
     root_chain: Option<Task<()>>,
@@ -149,6 +187,8 @@ pub(crate) struct FilesView {
     /// Holds the initial root resolve until the test lets it go.
     #[cfg(test)]
     pub(super) resolve_gate: Option<futures::channel::oneshot::Receiver<()>>,
+    #[cfg(test)]
+    pub(super) delivered_watched_status: Option<Arc<PreparedStatus>>,
     #[cfg(test)]
     pub(super) hold_watched_status: bool,
     #[cfg(test)]
@@ -246,10 +286,15 @@ impl FilesView {
         #[cfg(test)] resolve_gate: Option<futures::channel::oneshot::Receiver<()>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let client = crate::app_store::global_app_store(cx)
-            .read(cx)
-            .client
-            .clone();
+        let (client, connection_pin) = {
+            let store = crate::app_store::global_app_store(cx).read(cx);
+            (store.client.clone(), store.watch_connection_pin())
+        };
+        let watch = super::watch::WatchRegistration::new(
+            super::watch::WatchConnection::new(client.clone(), connection_pin),
+            super::watch::PathMatch::Exact,
+            cx.background_executor().clone(),
+        );
         let hub = super::hub(&client, cx);
         let hub_subscription = cx.subscribe(&hub, |this, _: Entity<FilesHub>, event, cx| {
             this.on_files_event(event, cx)
@@ -299,15 +344,16 @@ impl FilesView {
             generation: 0,
             root_change: 0,
             shown: false,
-            watched: None,
+            watch,
             watched_wsl_stopped: false,
             watch_status_seq: 0,
-            watch_chain: None,
             root_chain: None,
             #[cfg(test)]
             root_gate: None,
             #[cfg(test)]
             resolve_gate,
+            #[cfg(test)]
+            delivered_watched_status: None,
             #[cfg(test)]
             hold_watched_status: false,
             #[cfg(test)]
@@ -343,25 +389,20 @@ impl FilesView {
             _settings: settings_subscription,
         };
         view.resolve(cx);
-        cx.on_release(|this: &mut Self, cx| {
+        cx.on_release(|this: &mut Self, _| {
             if let Some(chain) = this.root_chain.take() {
                 chain.detach();
             }
-            let previous = this.watch_chain.take();
-            let root = this.watched.take();
-            let client = this.client.clone();
-            cx.background_spawn(async move {
-                if let Some(previous) = previous {
-                    previous.await;
-                }
-                if let Some(root) = root {
-                    let _ = client.files_unwatch(&root);
-                }
-            })
-            .detach();
+            this.watch.release();
         })
         .detach();
         view
+    }
+
+    pub(crate) fn stamp_peer_root_normalized(&mut self, raw_root: &Path, normalized_root: &Path) {
+        if let Some(peer_root) = &mut self.context.peer_root {
+            peer_root.stamp_normalized_root(raw_root, normalized_root);
+        }
     }
 
     pub(crate) fn set_context(&mut self, context: PanelContext, cx: &mut Context<Self>) {
@@ -370,7 +411,7 @@ impl FilesView {
         }
         let peer_root_changed = match (self.context.peer_root.as_ref(), context.peer_root.as_ref())
         {
-            (Some(a), Some(b)) => !picker::same_checkout_path(&a.root, &b.root),
+            (Some(a), Some(b)) => !a.same_root(b),
             (None, None) => false,
             _ => true,
         };
@@ -760,8 +801,16 @@ impl FilesView {
         self.tree_ref()?.status().cloned()
     }
 
-    pub(crate) fn watched(&self) -> Option<&Path> {
-        self.watched.as_deref()
+    pub(crate) fn watched(&self) -> Option<PathBuf> {
+        self.watch.confirmed_root()
+    }
+
+    pub(crate) fn watch_registration(&self) -> &super::watch::WatchRegistration {
+        &self.watch
+    }
+
+    pub(crate) fn is_watch_settled(&self) -> bool {
+        (!self.shown || !matches!(self.body, Body::Loading)) && self.watch.is_idle()
     }
 
     pub(crate) fn set_hold_watched_status(&mut self, hold: bool) {

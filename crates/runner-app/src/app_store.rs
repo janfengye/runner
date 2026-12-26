@@ -377,6 +377,7 @@ pub(crate) struct AppStore {
     terminal_labels: BTreeMap<String, TerminalLabel>,
     pub(crate) client: DaemonClient,
     pub(crate) app_data_dir: PathBuf,
+    pub(crate) tab_writes: crate::surfaces::front_page::tab_write::LocalTabWrites,
     pub(crate) launcher_tabs_pending: crate::surfaces::start_chat::launcher::PendingLauncherTabs,
     pub(crate) window_entries: Vec<runner_core::protocol::WindowEntry>,
     pub(crate) bridge: Arc<TerminalBridge>,
@@ -494,6 +495,22 @@ pub(crate) struct PreparedAppStore {
 }
 
 impl AppStore {
+    pub(crate) fn watch_connection_pin(
+        &self,
+    ) -> Option<Arc<dyn runner_app::bootstrap::ConnectionPin>> {
+        self.watch_connection_pin.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_watch_connection_for_test(
+        &mut self,
+        client: DaemonClient,
+        pin: Option<Arc<dyn runner_app::bootstrap::ConnectionPin>>,
+    ) {
+        self.client = client;
+        self.watch_connection_pin = pin;
+    }
+
     pub(crate) fn remote_signed_in(&self) -> bool {
         self.remote_status
             .as_ref()
@@ -1061,6 +1078,7 @@ impl AppStore {
             remote_warning: None,
             terminal_updates,
             terminal_labels: BTreeMap::new(),
+            tab_writes: Default::default(),
             launcher_tabs_pending: Arc::default(),
             app_data_dir: host.app_data_dir.clone(),
             client,
@@ -1407,9 +1425,9 @@ impl AppStore {
                                 .should_exclude_from_snapshot(&entry.label)
                         });
                         this.replace_window_entries(entries);
+                        this.revisions.activity = this.revisions.activity.wrapping_add(1);
+                        cx.notify();
                     }
-                    this.revisions.activity = this.revisions.activity.wrapping_add(1);
-                    cx.notify();
                     this.refresh_in_flight = false;
                     this.start_next_refresh(cx);
                 });
@@ -1680,9 +1698,18 @@ impl AppStore {
                     (sessions, client.node_list())
                 })
                 .await;
+            #[cfg(test)]
+            if !include_sessions
+                && let Some(gate) = store.update(cx, |store, _| store.tab_writes.refresh.take())
+            {
+                gate.wait().await;
+            }
             let applied = store.update(cx, |store, cx| {
-                if store.daemon_disconnected || store.launch_epoch.load(Ordering::Acquire) != epoch
+                if !store.daemon_disconnected && store.launch_epoch.load(Ordering::Acquire) != epoch
                 {
+                    return Ok(false);
+                }
+                if store.daemon_disconnected {
                     return Err(runner_core::protocol::ClientError::msg(
                         "Daemon connection changed",
                     ));

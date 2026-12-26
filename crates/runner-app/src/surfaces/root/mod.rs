@@ -324,6 +324,10 @@ impl NativeRoot {
         if self.remote_client.is_active() {
             return self.remote_client.attached_title(session_id);
         }
+        self.local_attached_title(session_id, cx)
+    }
+
+    pub(crate) fn local_attached_title(&self, session_id: &str, cx: &App) -> Option<String> {
         self.app_store
             .read(cx)
             .bridge
@@ -343,6 +347,10 @@ impl NativeRoot {
         if self.remote_client.is_active() {
             return self.remote_client.attached_titles();
         }
+        self.local_attached_titles(cx)
+    }
+
+    pub(crate) fn local_attached_titles(&self, cx: &App) -> HashMap<String, String> {
         self.attached
             .iter()
             .map(|(id, chat)| (id.clone(), chat.terminal.title()))
@@ -569,6 +577,8 @@ impl NativeRoot {
         rows: &[runner_core::protocol::node::NodeRow],
         cx: &mut App,
     ) {
+        let frozen = self.app_store.read(cx).tab_writes.visible_rows(rows);
+        let rows = frozen.as_ref();
         let previous_active = self.tabs.active().cloned();
         let had_active = previous_active.is_some();
         let closed = self

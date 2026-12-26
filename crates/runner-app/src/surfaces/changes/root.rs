@@ -1,5 +1,18 @@
 use super::*;
 
+fn resolve_chosen_base_off_thread(
+    settings_snapshot: Option<&crate::app_settings::AppSettings>,
+    outcome: &FilesRootOutcome,
+) -> Option<String> {
+    let FilesRootOutcome::Root(root) = outcome else {
+        return None;
+    };
+    let git = root.git.as_ref()?;
+    settings_snapshot?
+        .changes_base(&git.top, git.branch.as_deref())
+        .map(str::to_owned)
+}
+
 impl ChangesView {
     pub(super) fn request<T: Send + 'static>(
         &self,
@@ -38,23 +51,47 @@ impl ChangesView {
         }
         if self.context.is_peer_pane() {
             let Some(path) = self.context.peer_root_path().map(Path::to_path_buf) else {
-                self.apply_outcome(Ok(FilesRootOutcome::ChooseFolder), cx);
+                self.apply_outcome_resolved(Ok(FilesRootOutcome::ChooseFolder), None, None, cx);
                 return;
             };
+            let settings_snapshot = files::settings(cx).cloned();
             self.request(
                 cx,
-                move |client| client.files_root_path(&path, false),
-                |this, result, cx| this.apply_outcome(result, cx),
+                move |client| {
+                    let outcome = client.files_root_path(&path, false)?;
+                    let normalized = files::normalize_root_outcome(&outcome);
+                    let chosen_base =
+                        resolve_chosen_base_off_thread(settings_snapshot.as_ref(), &outcome);
+                    Ok((outcome, normalized, chosen_base))
+                },
+                |this, result, cx| match result {
+                    Ok((outcome, normalized, chosen_base)) => {
+                        this.apply_outcome_resolved(Ok(outcome), normalized, Some(chosen_base), cx)
+                    }
+                    Err(error) => this.apply_outcome_resolved(Err(error), None, None, cx),
+                },
             );
             return;
         }
         let Some(subject) = subject(&self.context) else {
             return;
         };
+        let settings_snapshot = files::settings(cx).cloned();
         self.request(
             cx,
-            move |client| client.files_root(&subject),
-            |this, result, cx| this.apply_outcome(result, cx),
+            move |client| {
+                let outcome = client.files_root(&subject)?;
+                let normalized = files::normalize_root_outcome(&outcome);
+                let chosen_base =
+                    resolve_chosen_base_off_thread(settings_snapshot.as_ref(), &outcome);
+                Ok((outcome, normalized, chosen_base))
+            },
+            |this, result, cx| match result {
+                Ok((outcome, normalized, chosen_base)) => {
+                    this.apply_outcome_resolved(Ok(outcome), normalized, Some(chosen_base), cx)
+                }
+                Err(error) => this.apply_outcome_resolved(Err(error), None, None, cx),
+            },
         );
     }
 
@@ -69,39 +106,71 @@ impl ChangesView {
             let Some(chosen) = path else {
                 return;
             };
-            let peer_token = match &self.peer_root_callback {
+            let peer_req = match &self.peer_root_callback {
                 Some(cb) => {
-                    let Some(token) = (cb.begin)(cx) else {
+                    let Some(req) = (cb.begin)(cx) else {
                         return;
                     };
-                    Some(token)
+                    Some(req)
                 }
                 None => None,
             };
             self.root_change += 1;
             let change = self.root_change;
             let client = self.client.clone();
+            let settings_snapshot = files::settings(cx).cloned();
             let previous = self.root_chain.take();
             let (reply, result) = futures::channel::oneshot::channel();
             self.root_chain = Some(cx.background_spawn(async move {
                 if let Some(previous) = previous {
                     previous.await;
                 }
-                let _ = reply.send(client.files_root_path(&chosen, true));
+                let res = client.files_root_path(&chosen, true);
+                let resolved_root = res.as_ref().ok().and_then(files::normalize_root_outcome);
+                let chosen_base = res
+                    .as_ref()
+                    .ok()
+                    .and_then(|o| resolve_chosen_base_off_thread(settings_snapshot.as_ref(), o));
+                let resolved_batch = peer_req
+                    .as_ref()
+                    .map(|req| req.batch.clone().resolve())
+                    .unwrap_or_default();
+                let peer_token = peer_req.map(|req| req.token);
+                let _ = reply.send((res, peer_token, resolved_root, chosen_base, resolved_batch));
             }));
             cx.spawn(async move |this, cx| {
-                let Ok(result) = result.await else { return };
+                let Ok((result, peer_token, resolved_root, chosen_base, resolved_batch)) =
+                    result.await
+                else {
+                    return;
+                };
+                let accepted = if let Ok(outcome) = &result {
+                    let task = this.update(cx, |this, cx| {
+                        if this.root_change != change {
+                            return gpui::Task::ready(false);
+                        }
+                        files::PeerRootSelectCallback::accept(
+                            this.peer_root_callback.as_ref(),
+                            peer_token,
+                            outcome,
+                            &resolved_root,
+                            resolved_batch,
+                            cx,
+                        )
+                    });
+                    match task {
+                        Ok(task) => task.await,
+                        Err(_) => false,
+                    }
+                } else {
+                    false
+                };
                 let _ = this.update(cx, |this, cx| {
                     if this.root_change != change {
                         return;
                     }
                     match result {
                         Ok(outcome) => {
-                            let accepted = match (this.peer_root_callback.clone(), peer_token) {
-                                (Some(cb), Some(token)) => (cb.commit)(token, &outcome, cx),
-                                (Some(_), None) => false,
-                                (None, _) => true,
-                            };
                             if !accepted {
                                 if matches!(&outcome, FilesRootOutcome::Missing { .. }) {
                                     this.error = Some(
@@ -115,16 +184,22 @@ impl ChangesView {
                                 FilesRootOutcome::Root(root) => {
                                     this.context.peer_root =
                                         Some(crate::surfaces::side_panel::PeerRootSpec {
-                                            root: root.path.clone(),
+                                            root: resolved_root
+                                                .clone()
+                                                .unwrap_or_else(|| root.path.clone()),
                                             tree_filter: root.cwd.clone().filter(|s| !s.is_empty()),
+                                            normalized_root: resolved_root.clone(),
                                         });
                                 }
                                 FilesRootOutcome::Missing { path }
                                 | FilesRootOutcome::WslStopped { path, .. } => {
                                     this.context.peer_root =
                                         Some(crate::surfaces::side_panel::PeerRootSpec {
-                                            root: path.clone(),
+                                            root: resolved_root
+                                                .clone()
+                                                .unwrap_or_else(|| path.clone()),
                                             tree_filter: None,
+                                            normalized_root: resolved_root.clone(),
                                         });
                                 }
                                 FilesRootOutcome::ChooseFolder => {}
@@ -132,7 +207,12 @@ impl ChangesView {
                             let panel_subject = this.context.subject.clone();
                             let origin = cx.entity_id();
                             let client = this.client.clone();
-                            this.apply_outcome(Ok(outcome), cx);
+                            this.apply_outcome_resolved(
+                                Ok(outcome),
+                                resolved_root,
+                                Some(chosen_base),
+                                cx,
+                            );
                             files::hub(&client, cx).update(cx, |_, cx| {
                                 cx.emit(FilesEvent::RootChanged {
                                     subject: panel_subject,
@@ -157,16 +237,25 @@ impl ChangesView {
             return;
         };
         let client = self.client.clone();
+        let settings_snapshot = files::settings(cx).cloned();
         let previous = self.root_chain.take();
         let (reply, result) = futures::channel::oneshot::channel();
         self.root_chain = Some(cx.background_spawn(async move {
             if let Some(previous) = previous {
                 previous.await;
             }
-            let _ = reply.send(client.files_set_root(&subject, path.as_deref()));
+            let res = client.files_set_root(&subject, path.as_deref());
+            let normalized = res.as_ref().ok().and_then(files::normalize_root_outcome);
+            let chosen_base = res
+                .as_ref()
+                .ok()
+                .and_then(|o| resolve_chosen_base_off_thread(settings_snapshot.as_ref(), o));
+            let _ = reply.send((res, normalized, chosen_base));
         }));
         cx.spawn(async move |this, cx| {
-            let Ok(result) = result.await else { return };
+            let Ok((result, normalized, chosen_base)) = result.await else {
+                return;
+            };
             let _ = this.update(cx, |this, cx| {
                 if this.root_change != change {
                     return;
@@ -176,7 +265,7 @@ impl ChangesView {
                         let panel_subject = this.context.subject.clone();
                         let origin = cx.entity_id();
                         let client = this.client.clone();
-                        this.apply_outcome(Ok(outcome), cx);
+                        this.apply_outcome_resolved(Ok(outcome), normalized, Some(chosen_base), cx);
                         files::hub(&client, cx).update(cx, |_, cx| {
                             cx.emit(FilesEvent::RootChanged {
                                 subject: panel_subject,
@@ -195,11 +284,34 @@ impl ChangesView {
         cx.notify();
     }
 
-    fn apply_outcome(
+    fn apply_outcome_resolved(
         &mut self,
         outcome: Result<FilesRootOutcome, ClientError>,
+        normalized_root: Option<PathBuf>,
+        pre_resolved_base: Option<Option<String>>,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(test)]
+        let same = if self.assert_no_foreground_canon {
+            runner_core::app_paths::test_hooks::assert_no_fs_syscalls(|| {
+                self.apply_outcome_body(outcome, normalized_root, pre_resolved_base, cx)
+            })
+        } else {
+            self.apply_outcome_body(outcome, normalized_root, pre_resolved_base, cx)
+        };
+        #[cfg(not(test))]
+        let same = self.apply_outcome_body(outcome, normalized_root, pre_resolved_base, cx);
+        self.watched_root_changed_with_refresh(same, cx);
+        cx.notify();
+    }
+
+    fn apply_outcome_body(
+        &mut self,
+        outcome: Result<FilesRootOutcome, ClientError>,
+        normalized_root: Option<PathBuf>,
+        pre_resolved_base: Option<Option<String>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let old_removed_other: Option<String> = if self.context.is_peer_pane() {
             None
         } else {
@@ -269,10 +381,12 @@ impl ChangesView {
                     let base = self.files_scroll.0.borrow().base_handle.clone();
                     self.files_scrollbar = cx.new(|_| Scrollbar::app(base, entity_id));
                     self.commits_scroll = ScrollHandle::new();
-                    let chosen_base = root.git.as_ref().and_then(|git| {
-                        files::settings(cx)?
-                            .changes_base(&git.top, git.branch.as_deref())
-                            .map(str::to_owned)
+                    let chosen_base = pre_resolved_base.unwrap_or_else(|| {
+                        root.git.as_ref().and_then(|git| {
+                            files::settings(cx)?
+                                .changes_base_normalized(&git.top, git.branch.as_deref())
+                                .map(str::to_owned)
+                        })
                     });
                     self.body = Body::Root(Box::new(RootChanges {
                         root,
@@ -334,11 +448,11 @@ impl ChangesView {
             }
         }
         if let Some(root_outcome) = sync_outcome {
-            self.viewer
-                .update(cx, |viewer, cx| viewer.sync_root(root_outcome, cx));
+            self.viewer.update(cx, |viewer, cx| {
+                viewer.sync_root_resolved(root_outcome, normalized_root, cx)
+            });
         }
-        self.watched_root_changed_with_refresh(same, cx);
-        cx.notify();
+        same
     }
 
     pub(super) fn wake_wsl_root(&mut self, cx: &mut Context<Self>) {
@@ -351,13 +465,13 @@ impl ChangesView {
             _ => return,
         };
         let peer_pane = self.context.is_peer_pane();
-        let peer_token = if peer_pane {
+        let peer_req = if peer_pane {
             match &self.peer_root_callback {
                 Some(cb) => {
-                    let Some(token) = (cb.begin)(cx) else {
+                    let Some(req) = (cb.begin)(cx) else {
                         return;
                     };
-                    Some(token)
+                    Some(req)
                 }
                 None => None,
             }
@@ -374,51 +488,96 @@ impl ChangesView {
         let subject = subject(&self.context);
         let panel_subject = self.context.subject.clone();
         let origin = cx.entity_id();
+        let settings_snapshot = files::settings(cx).cloned();
         self.request(
             cx,
             move |client| {
-                if peer_pane {
-                    client.files_root_wake_path(&wake_path)
+                let outcome = if peer_pane {
+                    client.files_root_wake_path(&wake_path)?
                 } else {
                     match subject {
-                        Some(subject) => client.files_root_wake(&subject),
-                        None => client.files_root_wake_path(&wake_path),
+                        Some(subject) => client.files_root_wake(&subject)?,
+                        None => client.files_root_wake_path(&wake_path)?,
                     }
-                }
+                };
+                let resolved_root = files::normalize_root_outcome(&outcome);
+                let chosen_base =
+                    resolve_chosen_base_off_thread(settings_snapshot.as_ref(), &outcome);
+                let resolved_batch = peer_req
+                    .as_ref()
+                    .map(|req| req.batch.clone().resolve())
+                    .unwrap_or_default();
+                let peer_token = peer_req.map(|req| req.token);
+                Ok((
+                    outcome,
+                    peer_token,
+                    resolved_root,
+                    chosen_base,
+                    resolved_batch,
+                ))
             },
             move |this, result, cx| match result {
-                Ok(outcome) => {
+                Ok((outcome, peer_token, resolved_root, chosen_base, resolved_batch)) => {
                     let woke_root = matches!(&outcome, FilesRootOutcome::Root(_));
-                    if peer_pane && woke_root {
-                        let accepted = match (this.peer_root_callback.clone(), peer_token) {
-                            (Some(cb), Some(token)) => (cb.commit)(token, &outcome, cx),
-                            (Some(_), None) => false,
-                            (None, _) => true,
-                        };
-                        if !accepted {
-                            if let Body::WslStopped { waking, .. } = &mut this.body {
-                                *waking = false;
+                    let accepted = (peer_pane && woke_root).then(|| {
+                        files::PeerRootSelectCallback::accept(
+                            this.peer_root_callback.as_ref(),
+                            peer_token,
+                            &outcome,
+                            &resolved_root,
+                            resolved_batch,
+                            cx,
+                        )
+                    });
+                    let finish = move |this: &mut Self, accepted: bool, cx: &mut Context<Self>| {
+                        if peer_pane && woke_root {
+                            if !accepted {
+                                if let Body::WslStopped { waking, .. } = &mut this.body {
+                                    *waking = false;
+                                }
+                                cx.notify();
+                                return;
                             }
-                            cx.notify();
-                            return;
+                            if let FilesRootOutcome::Root(root) = &outcome {
+                                this.context.peer_root =
+                                    Some(crate::surfaces::side_panel::PeerRootSpec {
+                                        root: resolved_root
+                                            .clone()
+                                            .unwrap_or_else(|| root.path.clone()),
+                                        tree_filter: root.cwd.clone().filter(|s| !s.is_empty()),
+                                        normalized_root: resolved_root.clone(),
+                                    });
+                            }
                         }
-                        if let FilesRootOutcome::Root(root) = &outcome {
-                            this.context.peer_root =
-                                Some(crate::surfaces::side_panel::PeerRootSpec {
-                                    root: root.path.clone(),
-                                    tree_filter: root.cwd.clone().filter(|s| !s.is_empty()),
+                        let client = this.client.clone();
+                        this.apply_outcome_resolved(
+                            Ok(outcome),
+                            resolved_root,
+                            Some(chosen_base),
+                            cx,
+                        );
+                        if woke_root {
+                            files::hub(&client, cx).update(cx, |_, cx| {
+                                cx.emit(FilesEvent::RootChanged {
+                                    subject: panel_subject,
+                                    origin,
                                 });
-                        }
-                    }
-                    let client = this.client.clone();
-                    this.apply_outcome(Ok(outcome), cx);
-                    if woke_root {
-                        files::hub(&client, cx).update(cx, |_, cx| {
-                            cx.emit(FilesEvent::RootChanged {
-                                subject: panel_subject,
-                                origin,
                             });
-                        });
+                        }
+                    };
+                    if let Some(accepted) = accepted {
+                        let change = this.root_change;
+                        cx.spawn(async move |this, cx| {
+                            let accepted = accepted.await;
+                            let _ = this.update(cx, |this, cx| {
+                                if this.root_change == change {
+                                    finish(this, accepted, cx);
+                                }
+                            });
+                        })
+                        .detach();
+                    } else {
+                        finish(this, true, cx);
                     }
                 }
                 Err(wake_error) => {
@@ -427,7 +586,7 @@ impl ChangesView {
                         *error = Some(wake_error.to_string().into());
                         cx.notify();
                     } else {
-                        this.apply_outcome(Err(wake_error), cx);
+                        this.apply_outcome_resolved(Err(wake_error), None, None, cx);
                     }
                 }
             },
@@ -499,78 +658,73 @@ impl ChangesView {
         refresh_if_already_watching: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.watched.as_deref() != self.watched_git_root() {
-            self.unwatch(cx);
+        if !self.watch.desired_matches(self.watched_git_root()) {
+            self.unwatch();
         }
         self.sync_watch_inner(refresh_if_already_watching, cx);
     }
 
-    fn chain_watch(
+    fn schedule_opening_snapshot(
         &mut self,
-        cx: &mut Context<Self>,
-        call: impl FnOnce(&DaemonClient) + Send + 'static,
-    ) {
-        let previous = self.watch_chain.take();
-        let client = self.client.clone();
-        self.watch_chain = Some(cx.background_spawn(async move {
-            if let Some(previous) = previous {
-                previous.await;
-            }
-            call(&client);
-        }));
-    }
-
-    fn after_watch_chain(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> futures::channel::oneshot::Receiver<()> {
-        let (tx, rx) = futures::channel::oneshot::channel();
-        let previous = self.watch_chain.take();
-        self.watch_chain = Some(cx.background_spawn(async move {
-            if let Some(previous) = previous {
-                previous.await;
-            }
-            let _ = tx.send(());
-        }));
-        rx
-    }
-
-    fn schedule_snapshot_after_watch_chain(
-        &mut self,
+        sync: files::watch::WatchSync,
         reload_same_diff: bool,
         clear_error: bool,
         allow_preview_replace: bool,
         cx: &mut Context<Self>,
     ) {
-        let ready = self.after_watch_chain(cx);
-        let generation = self.generation;
-        let watch_epoch = self.watch_epoch;
-        cx.spawn(async move |this, cx| {
-            if ready.await.is_err() {
-                return;
-            }
-            let _ = this.update(cx, |this, cx| {
-                if this.generation == generation && this.watch_epoch == watch_epoch && this.shown {
-                    this.load_snapshot_inner(
+        match sync {
+            files::watch::WatchSync::Confirmed { .. } | files::watch::WatchSync::Failed { .. } => {
+                if self.shown {
+                    self.load_snapshot_inner(
                         reload_same_diff,
                         clear_error,
                         allow_preview_replace,
                         cx,
                     );
                 }
-            });
-        })
-        .detach();
+            }
+            files::watch::WatchSync::Pending(ready) => {
+                let generation = self.generation;
+                let watch_epoch = self.watch_epoch;
+                cx.spawn(async move |this, cx| {
+                    let Ok(outcome) = ready.await else {
+                        return;
+                    };
+                    if !matches!(
+                        outcome,
+                        files::watch::WatchOutcome::Acquired { .. }
+                            | files::watch::WatchOutcome::Failed { .. }
+                    ) {
+                        return;
+                    }
+                    let _ = this.update(cx, |this, cx| {
+                        if this.generation == generation
+                            && this.watch_epoch == watch_epoch
+                            && this.shown
+                        {
+                            this.load_snapshot_inner(
+                                reload_same_diff,
+                                clear_error,
+                                allow_preview_replace,
+                                cx,
+                            );
+                        }
+                    });
+                })
+                .detach();
+            }
+            files::watch::WatchSync::Idle => {}
+        }
     }
 
     /// Sequences a watch-backed status fetch for the shared `UnifiedViewer`
-    /// strictly after `ChangesView`'s `watch_chain` finishes `files_watch`,
-    /// avoiding a race against `RootWatch`'s initial `git status`.
+    /// strictly after `ChangesView`'s `files_watch` attempt settles, avoiding a
+    /// race against `RootWatch`'s initial `git status`.
     pub(crate) fn sync_viewer_watch_status(&mut self, cx: &mut Context<Self>) {
         if !self.shown || self.watched_wsl_stopped {
             return;
         }
-        let Some(root) = self.watched.clone() else {
+        let Some(root) = self.watch.desired_root() else {
             return;
         };
         let Some(watch_status_seq) = self
@@ -579,17 +733,36 @@ impl ChangesView {
         else {
             return;
         };
-        let ready = self.after_watch_chain(cx);
-        let client = self.client.clone();
-        let req_root = root.clone();
-        let task = cx.background_spawn(async move {
-            let _ = ready.await;
-            client
-                .files_watched_status(&req_root)
-                .map(super::files::tree::PreparedStatus::new)
-        });
+        let sync = self.watch.wait_current();
+        let fallback_client = self.client.clone();
         let viewer = self.viewer.clone();
         cx.spawn(async move |_, cx| {
+            let client = match sync {
+                files::watch::WatchSync::Confirmed { client, .. } => client,
+                files::watch::WatchSync::Failed { .. } => fallback_client,
+                files::watch::WatchSync::Pending(ready) => match ready.await {
+                    Ok(files::watch::WatchOutcome::Acquired { client, .. }) => client,
+                    Ok(files::watch::WatchOutcome::Failed { .. }) => fallback_client,
+                    _ => {
+                        viewer.update(cx, |viewer, _| {
+                            viewer.finish_watch_status_request(watch_status_seq);
+                        });
+                        return;
+                    }
+                },
+                files::watch::WatchSync::Idle => {
+                    viewer.update(cx, |viewer, _| {
+                        viewer.finish_watch_status_request(watch_status_seq);
+                    });
+                    return;
+                }
+            };
+            let req_root = root.clone();
+            let task = cx.background_spawn(async move {
+                client
+                    .files_watched_status(&req_root)
+                    .map(super::files::tree::PreparedStatus::new)
+            });
             let result = task.await;
             viewer.update(cx, |viewer, cx| match result {
                 Ok(status) => {
@@ -603,18 +776,14 @@ impl ChangesView {
         .detach();
     }
 
-    fn unwatch(&mut self, cx: &mut Context<Self>) {
+    fn unwatch(&mut self) {
         self.watched_wsl_stopped = false;
         self.watch_epoch += 1;
         if let Body::Root(state) = &mut self.body {
             state.opening_snapshot_started = false;
             state.last_flush_token = None;
         }
-        if let Some(root) = self.watched.take() {
-            self.chain_watch(cx, move |client| {
-                let _ = client.files_unwatch(&root);
-            });
-        }
+        self.watch.set_desired(None);
     }
 
     pub(super) fn sync_watch(&mut self, cx: &mut Context<Self>) {
@@ -632,33 +801,32 @@ impl ChangesView {
             && runner_core::wsl_paths::parse_wsl_unc(&root.to_string_lossy()).is_none()
             && !runner_core::app_paths::is_existing_dir(root)
         {
-            self.unwatch(cx);
+            self.unwatch();
             self.resolve(cx);
             return;
         }
-        let watch_matches = self.watched == wanted && self.watched_wsl_stopped == is_wsl_stopped;
+        let watch_matches = self.watch.desired_matches(wanted.as_deref())
+            && self.watched_wsl_stopped == is_wsl_stopped
+            && !self.watch.needs_reconcile();
         if !watch_matches {
-            if self.watched != wanted {
-                self.unwatch(cx);
+            let was_wsl_stopped = self.watched_wsl_stopped;
+            if !self.watch.desired_matches(wanted.as_deref()) {
+                self.unwatch();
             }
             let Some(root) = wanted else {
                 self.watched_wsl_stopped = false;
                 return;
             };
-            let need_subscribe = self.watched.as_deref() != Some(root.as_path());
-            self.watched = Some(root.clone());
-            self.watched_wsl_stopped = is_wsl_stopped;
-            if need_subscribe {
-                let subscribe_root = root.clone();
-                self.chain_watch(cx, move |client| {
-                    let _ = client.files_watch(&subscribe_root);
-                });
+            if was_wsl_stopped != is_wsl_stopped {
+                self.watch.clear_failed();
             }
+            self.watched_wsl_stopped = is_wsl_stopped;
+            let sync = self.watch.set_desired(Some(root));
             if let Body::Root(state) = &mut self.body
                 && !state.opening_snapshot_started
             {
                 state.opening_snapshot_started = true;
-                self.schedule_snapshot_after_watch_chain(true, true, false, cx);
+                self.schedule_opening_snapshot(sync, true, true, false, cx);
             }
             if !is_wsl_stopped {
                 self.sync_viewer_watch_status(cx);
@@ -678,7 +846,8 @@ impl ChangesView {
             false
         };
         if started_opening || refresh_if_already_watching {
-            self.schedule_snapshot_after_watch_chain(true, true, false, cx);
+            let sync = self.watch.wait_current();
+            self.schedule_opening_snapshot(sync, true, true, false, cx);
         }
         self.sync_viewer_watch_status(cx);
     }
@@ -765,21 +934,29 @@ impl ChangesView {
                     return;
                 }
                 if !matches!(self.body, Body::Root(_)) {
+                    if *rewatch {
+                        self.watch.note_reconnect_without_rewatch();
+                    }
                     self.resolve(cx);
                     return;
                 }
                 if !self.shown {
+                    if *rewatch {
+                        self.watch.note_reconnect_without_rewatch();
+                    }
                     return;
                 }
                 if *rewatch {
-                    self.watched = None;
                     self.watched_wsl_stopped = false;
                     self.watch_epoch += 1;
+                    let wanted = self.watched_git_root().map(Path::to_path_buf);
+                    let sync = self.watch.on_reconnect_with_desired(wanted);
                     if let Body::Root(state) = &mut self.body {
-                        state.opening_snapshot_started = false;
+                        state.opening_snapshot_started = true;
                         state.last_flush_token = None;
                     }
-                    self.sync_watch(cx);
+                    self.schedule_opening_snapshot(sync, true, true, false, cx);
+                    self.sync_viewer_watch_status(cx);
                 } else {
                     self.load_snapshot(cx);
                 }
@@ -799,7 +976,7 @@ impl ChangesView {
         ) || msg.contains("is not an existing folder")
             || msg.contains("is stopped");
         if root_missing {
-            self.unwatch(cx);
+            self.unwatch();
             self.resolve(cx);
             return true;
         }

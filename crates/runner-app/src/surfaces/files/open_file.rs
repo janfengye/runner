@@ -755,13 +755,13 @@ pub(crate) struct UnifiedViewer {
     pub(crate) viewer_focus: FocusHandle,
     _focus_lost: Option<Subscription>,
     root: Option<FilesRoot>,
+    root_normalized: Option<PathBuf>,
     generation: u64,
     shown: bool,
     rail_watches: bool,
     changes_rail_shown: bool,
     changes_refresh_interrupted: bool,
-    watched: Option<PathBuf>,
-    watch_chain: Option<Task<()>>,
+    watch: super::watch::WatchRegistration,
     watch_status_seq: u64,
     watch_status_in_flight: Option<u64>,
     last_uncommitted_flush_token: Option<(u64, u64)>,
@@ -814,6 +814,8 @@ pub(crate) struct UnifiedViewer {
     #[cfg(test)]
     pub(super) held_hunks: Vec<futures::channel::oneshot::Sender<()>>,
     #[cfg(test)]
+    pub(super) delivered_watched_status: Option<Arc<PreparedStatus>>,
+    #[cfg(test)]
     pub(super) hold_watched_status: bool,
     #[cfg(test)]
     pub(super) held_watched_status: Vec<(
@@ -865,10 +867,15 @@ impl UnifiedViewer {
         #[cfg(test)] resolve_gate: Option<futures::channel::oneshot::Receiver<()>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let client = crate::app_store::global_app_store(cx)
-            .read(cx)
-            .client
-            .clone();
+        let (client, connection_pin) = {
+            let store = crate::app_store::global_app_store(cx).read(cx);
+            (store.client.clone(), store.watch_connection_pin())
+        };
+        let watch = super::watch::WatchRegistration::new(
+            super::watch::WatchConnection::new(client.clone(), connection_pin),
+            super::watch::PathMatch::SameNormalized,
+            cx.background_executor().clone(),
+        );
         let hub = super::hub(&client, cx);
         let hub_subscription = cx.subscribe(&hub, |this, _: Entity<FilesHub>, event, cx| {
             this.on_files_event(event, cx)
@@ -882,13 +889,13 @@ impl UnifiedViewer {
             viewer_focus: cx.focus_handle(),
             _focus_lost: None,
             root: None,
+            root_normalized: None,
             generation: 0,
             shown: false,
             rail_watches: false,
             changes_rail_shown: false,
             changes_refresh_interrupted: false,
-            watched: None,
-            watch_chain: None,
+            watch,
             watch_status_seq: 0,
             watch_status_in_flight: None,
             last_uncommitted_flush_token: None,
@@ -941,6 +948,8 @@ impl UnifiedViewer {
             #[cfg(test)]
             held_hunks: Vec::new(),
             #[cfg(test)]
+            delivered_watched_status: None,
+            #[cfg(test)]
             hold_watched_status: false,
             #[cfg(test)]
             held_watched_status: Vec::new(),
@@ -966,21 +975,27 @@ impl UnifiedViewer {
             for doc in this.docs.values() {
                 doc.drop_image_textures(None, cx);
             }
-            let previous = this.watch_chain.take();
-            let root = this.watched.take();
-            let client = this.client.clone();
-            cx.background_spawn(async move {
-                if let Some(previous) = previous {
-                    previous.await;
-                }
-                if let Some(root) = root {
-                    let _ = client.files_unwatch(&root);
-                }
-            })
-            .detach();
+            this.watch.release();
         })
         .detach();
         viewer
+    }
+
+    pub(crate) fn stamp_peer_root_normalized(&mut self, raw_root: &Path, normalized_root: &Path) {
+        if let Some(peer_root) = &mut self.context.peer_root {
+            peer_root.stamp_normalized_root(raw_root, normalized_root);
+        }
+    }
+
+    pub(crate) fn normalized_root_for(&self, raw_root: &Path) -> Option<PathBuf> {
+        let norm = self.root_normalized.as_ref()?;
+        let root_path = self.root_path()?;
+        let alias = runner_core::app_paths::checkout_alias_lookup_key(raw_root);
+        let matches_root = runner_core::app_paths::checkout_alias_lookup_key(root_path) == alias;
+        let matches_peer = self.context.peer_root.as_ref().is_some_and(|spec| {
+            runner_core::app_paths::checkout_alias_lookup_key(&spec.root) == alias
+        });
+        (matches_root || matches_peer).then(|| norm.clone())
     }
 
     pub(crate) fn set_context(&mut self, context: PanelContext, cx: &mut Context<Self>) {
@@ -989,7 +1004,7 @@ impl UnifiedViewer {
         }
         let peer_root_changed = match (self.context.peer_root.as_ref(), context.peer_root.as_ref())
         {
-            (Some(a), Some(b)) => !runner_core::app_paths::same_checkout_path(&a.root, &b.root),
+            (Some(a), Some(b)) => !a.same_root(b),
             (None, None) => false,
             _ => true,
         };
@@ -1100,7 +1115,7 @@ impl UnifiedViewer {
     /// Authoritative live dirty flag while `UnifiedViewer` itself owns the watch
     /// (e.g., mission on Sessions or rail hidden while viewing a document).
     pub(crate) fn fresh_dirty_changes(&self) -> Option<bool> {
-        if !self.shown || self.rail_watches || self.status_stale || self.watched.is_none() {
+        if !self.shown || self.rail_watches || self.status_stale || !self.watch.is_confirmed() {
             return None;
         }
         match &self.root {

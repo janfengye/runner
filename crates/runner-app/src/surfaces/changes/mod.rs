@@ -151,10 +151,9 @@ pub(crate) struct ChangesView {
     generation: u64,
     root_change: u64,
     pub(super) shown: bool,
-    watched: Option<PathBuf>,
-    watched_wsl_stopped: bool,
+    pub(super) watch: files::watch::WatchRegistration,
+    pub(super) watched_wsl_stopped: bool,
     watch_epoch: u64,
-    watch_chain: Option<Task<()>>,
     root_chain: Option<Task<()>>,
     pub(super) error: Option<SharedString>,
     pub(super) recent: Vec<PathBuf>,
@@ -183,6 +182,8 @@ pub(crate) struct ChangesView {
     held_snapshots: Vec<futures::channel::oneshot::Sender<()>>,
     #[cfg(test)]
     snapshot_launches: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    pub(crate) assert_no_foreground_canon: bool,
     _hub: Subscription,
     _settings: Subscription,
 }
@@ -193,10 +194,15 @@ impl ChangesView {
         viewer: Entity<UnifiedViewer>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let client = crate::app_store::global_app_store(cx)
-            .read(cx)
-            .client
-            .clone();
+        let (client, connection_pin) = {
+            let store = crate::app_store::global_app_store(cx).read(cx);
+            (store.client.clone(), store.watch_connection_pin())
+        };
+        let watch = files::watch::WatchRegistration::new(
+            files::watch::WatchConnection::new(client.clone(), connection_pin),
+            files::watch::PathMatch::Exact,
+            cx.background_executor().clone(),
+        );
         let hub = files::hub(&client, cx);
         let hub_subscription = cx.subscribe(&hub, |this, _: Entity<FilesHub>, event, cx| {
             this.on_files_event(event, cx)
@@ -249,10 +255,9 @@ impl ChangesView {
             generation: 0,
             root_change: 0,
             shown: false,
-            watched: None,
+            watch,
             watched_wsl_stopped: false,
             watch_epoch: 0,
-            watch_chain: None,
             root_chain: None,
             error: None,
             recent: Vec::new(),
@@ -281,29 +286,26 @@ impl ChangesView {
             held_snapshots: Vec::new(),
             #[cfg(test)]
             snapshot_launches: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            #[cfg(test)]
+            assert_no_foreground_canon: false,
             _hub: hub_subscription,
             _settings: settings_subscription,
         };
         view.resolve(cx);
-        cx.on_release(|this: &mut Self, cx| {
+        cx.on_release(|this: &mut Self, _| {
             if let Some(chain) = this.root_chain.take() {
                 chain.detach();
             }
-            let previous = this.watch_chain.take();
-            let root = this.watched.take();
-            let client = this.client.clone();
-            cx.background_spawn(async move {
-                if let Some(previous) = previous {
-                    previous.await;
-                }
-                if let Some(root) = root {
-                    let _ = client.files_unwatch(&root);
-                }
-            })
-            .detach();
+            this.watch.release();
         })
         .detach();
         view
+    }
+
+    pub(crate) fn stamp_peer_root_normalized(&mut self, raw_root: &Path, normalized_root: &Path) {
+        if let Some(peer_root) = &mut self.context.peer_root {
+            peer_root.stamp_normalized_root(raw_root, normalized_root);
+        }
     }
 
     pub(crate) fn set_context(&mut self, context: PanelContext, cx: &mut Context<Self>) {
@@ -312,7 +314,7 @@ impl ChangesView {
         }
         let peer_root_changed = match (self.context.peer_root.as_ref(), context.peer_root.as_ref())
         {
-            (Some(a), Some(b)) => !picker::same_checkout_path(&a.root, &b.root),
+            (Some(a), Some(b)) => !a.same_root(b),
             (None, None) => false,
             _ => true,
         };
@@ -336,8 +338,8 @@ impl ChangesView {
     }
 
     /// Explicitly selects the Uncommitted row, overriding any prior commit selection
-    /// or initial-target fallback to `All changes` (used by dirty chip and launcher
-    /// `changes`/`diff` search).
+    /// or initial-target fallback to `All changes` (used by launcher `changes`/`diff`
+    /// search).
     pub(crate) fn select_uncommitted_target(&mut self, cx: &mut Context<Self>) {
         self.pending_restore = None;
         match &mut self.body {

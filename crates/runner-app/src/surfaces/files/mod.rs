@@ -17,9 +17,12 @@ pub(crate) mod picker;
 pub(crate) mod syntax;
 pub(crate) mod tabs;
 pub(crate) mod tree;
+pub(crate) mod watch;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod watch_tests;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -34,14 +37,14 @@ use gpui::{
 };
 use runner_app::ui::resize::{resize_strip, resize_strip_inset, ResizeAxis};
 use runner_core::protocol::changes::ChangesViewed;
-use runner_core::protocol::files::FilesChanged;
+use runner_core::protocol::files::{FilesChanged, FilesRootOutcome};
 
 use crate::surfaces::changes::{ChangesView, SavedChangesState};
 use crate::surfaces::side_panel::{self, PanelContext, PanelSubject, PanelViewId, Widened};
 use crate::theme;
 use dirty::DirtyTracker;
 pub(crate) use hub::{hub, FilesHub};
-pub(crate) use links::{relative_in, ShowPreview};
+pub(crate) use links::{relative_in, relative_in_canonical, ShowPreview};
 #[cfg(not(windows))]
 pub(crate) use open_file::reveal;
 #[cfg(windows)]
@@ -54,9 +57,23 @@ pub(crate) use open_file::{
 };
 pub(crate) use panel_view::{
     absolute, compact_missing_path, FileTreeResizeDrag, FilesView, PeerFinderReturnCallback,
-    PeerRootSelectCallback, PeerTreeFilterCallback, SavedFilesState,
+    PeerRootCommit, PeerRootRequest, PeerRootSelectCallback, PeerTreeFilterCallback,
+    SavedFilesState,
 };
 use tree::PreparedStatus;
+
+/// Normalizes a daemon `FilesRootOutcome`'s path off the GPUI foreground thread.
+pub(crate) fn normalize_root_outcome(outcome: &FilesRootOutcome) -> Option<PathBuf> {
+    match outcome {
+        FilesRootOutcome::Root(root) => {
+            Some(runner_core::app_paths::normalize_checkout_path(&root.path))
+        }
+        FilesRootOutcome::WslStopped { path, .. } => {
+            Some(runner_core::app_paths::normalize_checkout_path(path))
+        }
+        FilesRootOutcome::ChooseFolder | FilesRootOutcome::Missing { .. } => None,
+    }
+}
 
 /// The app's settings; `None` in a test that runs without a store.
 pub(crate) fn settings(cx: &App) -> Option<&crate::app_settings::AppSettings> {
@@ -1641,7 +1658,10 @@ impl FilesPanel {
     pub(crate) fn dirty_tracker_active(&self, cx: &App) -> bool {
         self.dirty_tracker.borrow().as_ref().is_some_and(|tracker| {
             let t = tracker.read(cx);
-            t.active || t.watched.is_some() || t.hub.is_some()
+            t.active
+                || t.watch.desired_root().is_some()
+                || t.watch.confirmed_root().is_some()
+                || t.hub.is_some()
         })
     }
 
@@ -1651,6 +1671,25 @@ impl FilesPanel {
         let (files_tx, files_rx) = futures::channel::oneshot::channel();
         *self.next_resolve_gate.borrow_mut() = Some((Some(viewer_rx), Some(files_rx)));
         RootResolveGate(viewer_tx, files_tx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn all_watches_settled(&self, cx: &App) -> bool {
+        let subjects_settled = self.subjects.borrow().iter().all(|b| {
+            b.viewer.read(cx).watch_registration().is_idle()
+                && b.files
+                    .as_ref()
+                    .is_none_or(|f| f.read(cx).is_watch_settled())
+                && b.changes
+                    .as_ref()
+                    .is_none_or(|c| c.read(cx).is_watch_settled())
+        });
+        let dirty_settled = self
+            .dirty_tracker
+            .borrow()
+            .as_ref()
+            .is_none_or(|t| t.read(cx).watch.is_idle());
+        subjects_settled && dirty_settled
     }
 
     #[cfg(test)]

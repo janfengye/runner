@@ -22,6 +22,13 @@ impl ChangesView {
         }
     }
 
+    pub(crate) fn chosen_base(&self) -> Option<&str> {
+        match &self.body {
+            Body::Root(state) => state.chosen_base.as_deref(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn selected_path(&self) -> Option<&str> {
         match &self.body {
             Body::Root(state) => state.selected_path.as_deref(),
@@ -120,7 +127,15 @@ impl ChangesView {
         self.viewer.read(cx).is_diff_loading()
     }
 
-    pub(crate) fn watched(&self) -> Option<&Path> {
-        self.watched.as_deref()
+    pub(crate) fn watched(&self) -> Option<PathBuf> {
+        self.watch.confirmed_root()
+    }
+
+    pub(crate) fn watch_registration(&self) -> &crate::surfaces::files::watch::WatchRegistration {
+        &self.watch
+    }
+
+    pub(crate) fn is_watch_settled(&self) -> bool {
+        (!self.shown || !matches!(self.body, Body::Loading)) && self.watch.is_idle()
     }
 }
