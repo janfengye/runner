@@ -160,6 +160,8 @@ impl NativeRoot {
         } else {
             self.render_entity_surface(window, cx)
         };
+        self.sync_first_time_tip(window, cx);
+        let first_time_tip = self.render_first_time_tip(window, cx);
         let (sidebar, sidebar_divider) = self.render_app_sidebar(window, cx);
         let sidebar_resize =
             sidebar_divider.map(|divider| self.render_sidebar_resize_handle(divider, cx));
@@ -285,10 +287,18 @@ impl NativeRoot {
         let key_sidebar = self.front_page_sidebar();
         let mouse_sidebar = self.front_page_sidebar();
         let usage_root = cx.entity();
+        let mouse_root = cx.entity();
+
+        let root_context =
+            if self.active_mission_workspace().is_some() || self.showing_chat_panel_route() {
+                "Root RightSidebar"
+            } else {
+                "Root"
+            };
 
         div()
             .relative()
-            .key_context("Root")
+            .key_context(root_context)
             .size_full()
             .overflow_hidden()
             .track_focus(&self.root_focus)
@@ -310,6 +320,7 @@ impl NativeRoot {
             .children(command_palette)
             .children(computer_picker)
             .children(computer_pair)
+            .children(first_time_tip)
             .children(toast)
             .children(self.render_background_tasks(cx))
             .children(
@@ -358,7 +369,10 @@ impl NativeRoot {
                     sidebar.handle_shortcut_interaction(sidebar_cx);
                 });
             })
-            .capture_any_mouse_down(move |_, _, cx| {
+            .capture_any_mouse_down(move |event, _, cx| {
+                mouse_root.update(cx, |this, cx| {
+                    this.note_first_time_tip_pointer_down(event.position, cx);
+                });
                 mouse_sidebar.update(cx, |sidebar, sidebar_cx| {
                     sidebar.handle_shortcut_interaction(sidebar_cx);
                 });

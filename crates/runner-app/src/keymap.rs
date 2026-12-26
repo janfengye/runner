@@ -1244,11 +1244,10 @@ fn binding_context(entry: &KeymapEntry, combo: &KeyCombo) -> Option<&'static str
         "pin-tab" => Some("!TextInput && !Settings && !CommandPalette"),
         // ⇧⌘G stays Previous match while a find bar has focus.
         "show-changes" => Some("!TerminalFind && !FileFind && !Settings && !CommandPalette"),
-        "toggle-right-sidebar"
-        | "show-files"
-        | "switch-computer"
-        | "return-to-this-computer"
-        | "reconnect-computer" => Some("!Settings && !CommandPalette"),
+        "toggle-right-sidebar" => Some("RightSidebar && !Settings && !CommandPalette"),
+        "show-files" | "switch-computer" | "return-to-this-computer" | "reconnect-computer" => {
+            Some("!Settings && !CommandPalette")
+        }
         "show-sessions" => Some("Mission && !CommandPalette"),
         // The open find bar sits beside the terminal, outside its context.
         "find-in-terminal" => Some("Terminal || TerminalFind"),
@@ -1467,6 +1466,16 @@ pub(crate) fn is_settings_find_keystroke(keystroke: &Keystroke) -> bool {
         && !modifiers.shift
         && !modifiers.function;
     key && matches_mods
+}
+
+pub(crate) fn is_zoom_keystroke(keystroke: &Keystroke, overrides: &KeymapOverrides) -> bool {
+    let Some(combo) = combo_from_keystroke(keystroke) else {
+        return false;
+    };
+    ["zoom-in", "zoom-out", "zoom-reset"]
+        .into_iter()
+        .filter_map(|id| effective_binding(id, overrides))
+        .any(|binding| combos_collide(&combo, &binding))
 }
 
 fn install_modal_bindings(cx: &mut App) {
