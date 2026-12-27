@@ -15,6 +15,13 @@ struct SavedPresentation {
     selected_handle: Option<String>,
     rail: crate::surfaces::side_panel::PanelSelection,
     rail_open: Option<bool>,
+    composer_was_focused: bool,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct RemoteMissionSnapshot {
+    presentations: HashMap<String, SavedPresentation>,
+    drafts: HashMap<String, ComposerState>,
 }
 
 fn reconcile_handles(
@@ -89,6 +96,66 @@ impl MissionWorkspace {
         workspace
     }
 
+    pub(crate) fn snapshot_remote_state(&self) -> Option<RemoteMissionSnapshot> {
+        let remote = self.presentation.remote()?;
+        let mut presentations = remote.presentations.clone();
+        // Exclude in-flight submissions: their completion updates only the
+        // originating workspace, so snapshotting them would either re-enable a
+        // sent message as editable or strand a parked copy in `posting = true`.
+        let mut drafts: HashMap<String, ComposerState> = self
+            .drafts
+            .iter()
+            .filter(|(_, draft)| !draft.posting)
+            .map(|(id, draft)| (id.clone(), draft.clone()))
+            .collect();
+        if let Some(id) = &self.mission_id {
+            let previous = self.members();
+            let open_handles = self
+                .open_tabs
+                .iter()
+                .filter_map(|session_id| {
+                    previous
+                        .iter()
+                        .find(|member| &member.session.id == session_id)
+                        .map(|member| member.handle.clone())
+                })
+                .collect();
+            let known_handles = previous
+                .iter()
+                .map(|member| member.handle.clone())
+                .collect();
+            presentations.insert(
+                id.clone(),
+                SavedPresentation {
+                    layout: self.layout.clone(),
+                    active: self.active_tab.clone(),
+                    open_handles,
+                    known_handles,
+                    selected_handle: remote.selected_handle.clone(),
+                    rail: self.rail_surfaces.selection,
+                    rail_open: self.rail_open,
+                    composer_was_focused: self.composer_was_focused,
+                },
+            );
+            if self.composer != ComposerState::default() && !self.composer.posting {
+                drafts.insert(id.clone(), self.composer.clone());
+            } else {
+                drafts.remove(id);
+            }
+        }
+        Some(RemoteMissionSnapshot {
+            presentations,
+            drafts,
+        })
+    }
+
+    pub(crate) fn restore_remote_state(&mut self, snapshot: RemoteMissionSnapshot) {
+        if let Some(remote) = self.presentation.remote_mut() {
+            remote.presentations = snapshot.presentations;
+            self.drafts = snapshot.drafts;
+        }
+    }
+
     pub(crate) fn set_remote_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
         self.presentation.set_sidebar_width(width, cx);
         cx.notify();
@@ -155,6 +222,7 @@ impl MissionWorkspace {
             self.presentation.clear_presentations();
             self.drafts.clear();
             self.composer = Default::default();
+            self.composer_was_focused = false;
         }
         let mut restored = false;
         if changed {
@@ -169,6 +237,7 @@ impl MissionWorkspace {
                     selected_handle: None,
                     rail: self.rail_surfaces.selection,
                     rail_open: self.rail_open,
+                    composer_was_focused: self.composer_was_focused,
                 },
             );
             if let Some(id) = mission_id.clone() {
@@ -179,6 +248,7 @@ impl MissionWorkspace {
                     self.active_tab = saved.active;
                     self.rail_surfaces.selection = saved.rail;
                     self.rail_open = saved.rail_open;
+                    self.composer_was_focused = saved.composer_was_focused;
                     self.presentation.set_selected_handle(saved.selected_handle);
                     open_handles = saved.open_handles;
                     known_handles = saved.known_handles;
@@ -187,6 +257,7 @@ impl MissionWorkspace {
             } else {
                 self.generation += 1;
                 self.active = false;
+                self.composer_was_focused = false;
                 self.switch_draft(None);
                 self.mission_id = None;
                 self.remote_feed_history_loaded = false;
@@ -741,47 +812,31 @@ impl MissionPresentation {
     /// Whether the host's tab holding `chat` is pinned; `None` when no tab
     /// holds it or the window is local.
     pub(super) fn chat_tab_pinned(&self, chat: &str) -> Option<bool> {
-        fn holds(pane: &runner_core::companion::Pane, chat: &str) -> bool {
-            match pane {
-                runner_core::companion::Pane::Split { a, b, .. } => {
-                    holds(a, chat) || holds(b, chat)
-                }
-                runner_core::companion::Pane::Leaf { session } => session.as_deref() == Some(chat),
-                runner_core::companion::Pane::Unknown(_) => false,
-            }
-        }
         self.remote()?
             .overview
             .as_ref()?
             .tabs
             .iter()
-            .find(|tab| holds(&tab.panes, chat))
+            .find(|tab| pane_holds_session(&tab.panes, chat))
             .map(|tab| tab.pinned)
     }
     pub(super) fn chat_tab_is_direct_role_chat(&self, chat: &str) -> bool {
         let Some(overview) = self.remote().and_then(|remote| remote.overview.as_ref()) else {
             return false;
         };
-        let is_single_pane_tab = overview.tabs.iter().any(|tab| {
-            matches!(
-                &tab.panes,
-                runner_core::companion::Pane::Leaf { session } if session.as_deref() == Some(chat)
-            ) && overview.sidebar.as_ref().is_none_or(|nodes| {
-                nodes.iter().any(|node| {
-                    node.id == tab.id
-                        && node.kind.effective() == runner_core::companion::SidebarNodeKind::Tab
+        overview.tabs.iter().any(|tab| {
+            pane_holds_session(&tab.panes, chat)
+                && overview.sidebar.as_ref().is_none_or(|nodes| {
+                    nodes.iter().any(|node| {
+                        node.id == tab.id
+                            && node.kind.effective() == runner_core::companion::SidebarNodeKind::Tab
+                    })
                 })
-            })
-        });
-        if !is_single_pane_tab {
-            return false;
-        }
-        overview.sessions.get(chat).is_some_and(|session| {
-            session
-                .role_handle
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|handle| !handle.is_empty())
+                && crate::surfaces::sidebar::unique_remote_pane_role_key(
+                    &tab.panes,
+                    &overview.sessions,
+                )
+                .is_some()
         })
     }
     pub(super) fn summary(
@@ -1407,5 +1462,15 @@ impl MissionPresentation {
             dialog_focus_reset: false,
             selected_handle: None,
         }))
+    }
+}
+
+fn pane_holds_session(pane: &runner_core::companion::Pane, chat: &str) -> bool {
+    match pane {
+        runner_core::companion::Pane::Split { a, b, .. } => {
+            pane_holds_session(a, chat) || pane_holds_session(b, chat)
+        }
+        runner_core::companion::Pane::Leaf { session } => session.as_deref() == Some(chat),
+        runner_core::companion::Pane::Unknown(_) => false,
     }
 }
