@@ -19,14 +19,34 @@ pub const CREWLESS_MISSION_START_FEATURE: &str = "crewlessMissionStart";
 pub const START_CHAT_PROMPT_FEATURE: &str = "startChatPrompt";
 pub const CREATE_TAB_FEATURE: &str = "createTab";
 pub const ARCHIVE_WITH_MISSIONS_FEATURE: &str = "archiveWithMissions";
+pub const FEED_INCLUDE_ALL_FEATURE: &str = "feedIncludeAll";
+pub const ANSWER_NOTE_FEATURE: &str = "answerNote";
 pub const UPLOAD_FEATURE: &str = "upload";
 pub const TERMINAL_PASTE_UPLOADS_FEATURE: &str = "terminalPasteUploads";
 pub const POST_ATTACHMENTS_FEATURE: &str = "postAttachments";
 pub const TERMINAL_PRIORITY_FEATURE: &str = "terminalPriority";
+pub const TERMINAL_GRAPHICS_FEATURE: &str = "terminalGraphics";
 pub const MAX_MESSAGE_SIZE: usize = 1024 * 1024;
 pub const TERMINAL_CHUNK_SIZE: usize = 32 * 1024;
 pub const STREAM_PRIORITY_MAX_SESSIONS: usize = 256;
 pub const DEFAULT_HISTORY: u32 = 1_000;
+
+/// Maximum width or height (in pixels) of a static image carried over Companion v1.
+pub const REMOTE_GRAPHICS_MAX_DIMENSION: u32 = 4096;
+/// Maximum decoded RGBA byte size per static image (16 MiB).
+pub const REMOTE_GRAPHICS_MAX_DECODED_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum encoded PNG payload size per static image (2 MiB).
+pub const REMOTE_GRAPHICS_MAX_ENCODED_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum retained decoded image memory per screen on a remote mirror (32 MiB).
+pub const REMOTE_GRAPHICS_MAX_RETAINED_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum queued graphics bytes per remote terminal stream (4 MiB).
+pub const REMOTE_GRAPHICS_QUEUE_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Steady per-stream transfer budget for remote static graphics (4 MiB/s).
+pub const REMOTE_GRAPHICS_RATE_BYTES_PER_SEC: usize = 4 * 1024 * 1024;
+/// Maximum retained static images per screen on a remote mirror.
+pub const REMOTE_GRAPHICS_MAX_IMAGES: usize = 64;
+/// Maximum active static placements per screen on a remote mirror.
+pub const REMOTE_GRAPHICS_MAX_PLACEMENTS: usize = 256;
 
 pub type Extensions = Map<String, Value>;
 

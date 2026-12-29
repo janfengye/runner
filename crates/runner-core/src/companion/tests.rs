@@ -56,15 +56,19 @@ const CLIENT_FIXTURES: &[&str] = &[
     "remove_mission_role",
     "overview_request",
     "feed_request",
+    "feed_request_include_all",
     "follow",
     "unfollow",
     "answer",
+    "answer_note",
     "post",
     "post_everyone",
     "post_uploads",
     "attach",
     "attach_if_free",
     "attach_resume",
+    "attach_graphics",
+    "attach_graphics_none",
     "input",
     "take_control",
     "viewport",
@@ -102,6 +106,7 @@ const HOST_FIXTURES: &[&str] = &[
     "result_attachment_fetch",
     "result_overview",
     "result_feed",
+    "result_feed_include_all",
     "result_feed_start",
     "error_not_found",
     "error_bad_request",
@@ -122,7 +127,13 @@ const HOST_FIXTURES: &[&str] = &[
     "snapshot_final",
     "snapshot_rep",
     "snapshot_rep_unfinished",
+    "snapshot_graphics",
     "output",
+    "graphics_image",
+    "graphics_image_chunk_start",
+    "graphics_image_chunk_end",
+    "graphics_place",
+    "graphics_delete",
     "resized",
     "resized_desktop",
     "resized_browser",
@@ -906,6 +917,7 @@ fn browser_sizes_clamp_both_axes_to_the_approved_bounds() {
             control: ControlMode::Take,
             history: None,
             resume: None,
+            graphics: None,
         };
         let viewport = ViewportRequest {
             id: 2,
@@ -1038,6 +1050,7 @@ fn action_fields_are_required_when_load_bearing_and_debug_keeps_bodies_private()
         result: json!({"text":"private-body-canary"}),
         features: vec![],
         supports_remote_session_launch: true,
+        supports_remote_mission_extensions: true,
     }));
     assert!(!format!("{response:?}").contains("private-body-canary"));
 }
@@ -2879,11 +2892,190 @@ fn remote_session_launch_fields_round_trip_omit_defaults_and_diagnose_invalid_ty
         result: json!({"tabs": []}),
         features: vec!["startChat".into(), CREATE_TAB_FEATURE.into()],
         supports_remote_session_launch: true,
+        supports_remote_mission_extensions: true,
     };
     let current_val = serde_json::to_value(&current_remote).unwrap();
     assert_eq!(current_val["supports_remote_session_launch"], true);
+    assert_eq!(current_val["supports_remote_mission_extensions"], true);
     let decoded_current: crate::remote::RemoteResult = serde_json::from_value(current_val).unwrap();
     assert!(decoded_current.supports_remote_session_launch);
+    assert!(decoded_current.supports_remote_mission_extensions);
+}
+
+#[test]
+fn feed_include_all_and_answer_note_extensions_preserve_legacy_wire_compatibility() {
+    // Legacy requests decode with opt-in extensions defaulted off and omit them on re-encode.
+    let ClientMessage::Feed(legacy_feed) = decode("feed_request") else {
+        panic!("expected feed");
+    };
+    assert!(!legacy_feed.include_all);
+    let legacy_feed_val = serde_json::to_value(ClientMessage::Feed(legacy_feed)).unwrap();
+    assert!(legacy_feed_val.get("includeAll").is_none());
+
+    let ClientMessage::Answer(legacy_answer) = decode("answer") else {
+        panic!("expected answer");
+    };
+    assert_eq!(legacy_answer.note, None);
+    let legacy_answer_val = serde_json::to_value(ClientMessage::Answer(legacy_answer)).unwrap();
+    assert!(legacy_answer_val.get("note").is_none());
+
+    // Explicit `"includeAll": false` and `"note": null` decode as defaults and omit on re-encode.
+    let explicit_false = ClientMessage::decode(
+        br#"{"type":"feed","id":20,"mission":"m1","before":null,"limit":50,"includeAll":false}"#,
+    )
+    .unwrap();
+    let ClientMessage::Feed(explicit_false_feed) = explicit_false else {
+        panic!("expected feed");
+    };
+    assert!(!explicit_false_feed.include_all);
+    assert!(
+        serde_json::to_value(ClientMessage::Feed(explicit_false_feed))
+            .unwrap()
+            .get("includeAll")
+            .is_none()
+    );
+
+    let explicit_null_note = ClientMessage::decode(
+        br#"{"type":"answer","id":21,"mission":"m1","question":"q1","text":"Yes","note":null}"#,
+    )
+    .unwrap();
+    let ClientMessage::Answer(explicit_null_answer) = explicit_null_note else {
+        panic!("expected answer");
+    };
+    assert_eq!(explicit_null_answer.note, None);
+    assert!(
+        serde_json::to_value(ClientMessage::Answer(explicit_null_answer))
+            .unwrap()
+            .get("note")
+            .is_none()
+    );
+
+    // New requests and feed entries round-trip with opt-in fields preserved.
+    let ClientMessage::Feed(full_feed) = decode("feed_request_include_all") else {
+        panic!("expected full feed");
+    };
+    assert!(full_feed.include_all);
+
+    let ClientMessage::Answer(noted_answer) = decode("answer_note") else {
+        panic!("expected noted answer");
+    };
+    assert_eq!(
+        noted_answer.note.as_deref(),
+        Some("Use the development profile only.")
+    );
+
+    let HostMessage::Result(res) = decode("result_feed_include_all") else {
+        panic!("expected result");
+    };
+    let page: FeedPage = serde_json::from_value(res.result).unwrap();
+    assert_eq!(page.entries.len(), 4);
+    assert!(matches!(
+        &page.entries[0].content,
+        FeedContent::Signal { signal, .. } if signal == "inbox_read"
+    ));
+    assert!(matches!(
+        &page.entries[1].content,
+        FeedContent::Message {
+            question: Some(q),
+            ..
+        } if q == "01MA0000000000000000000000"
+    ));
+    assert!(matches!(
+        &page.entries[2].content,
+        FeedContent::Answer {
+            note: Some(note),
+            text,
+            ..
+        } if note == "Use the development profile only." && text == "Yes"
+    ));
+    assert!(matches!(
+        &page.entries[3].content,
+        FeedContent::Signal { signal, .. } if signal == "session_status"
+    ));
+
+    // Legacy message entries decode with `question: None` and omit `"question"` on serialization.
+    let HostMessage::Result(legacy_res) = decode("result_feed") else {
+        panic!("expected result");
+    };
+    let legacy_page: FeedPage = serde_json::from_value(legacy_res.result).unwrap();
+    let FeedContent::Message { question, .. } = &legacy_page.entries[4].content else {
+        panic!("expected message");
+    };
+    assert_eq!(*question, None);
+    assert!(serde_json::to_value(&legacy_page.entries[4])
+        .unwrap()
+        .get("question")
+        .is_none());
+
+    // Malformed opt-in fields are rejected with BadRequest and preserve the request id.
+    for (bad, expected_id, expected_substring) in [
+        (
+            json!({
+                "type": "feed",
+                "id": 91,
+                "mission": "m1",
+                "before": null,
+                "limit": 50,
+                "includeAll": "true"
+            }),
+            Some(91),
+            "field includeAll must be a boolean",
+        ),
+        (
+            json!({
+                "type": "feed",
+                "id": 92,
+                "mission": "m1",
+                "before": null,
+                "limit": 50,
+                "includeAll": null
+            }),
+            Some(92),
+            "field includeAll must be a boolean",
+        ),
+        (
+            json!({
+                "type": "answer",
+                "id": 93,
+                "mission": "m1",
+                "question": "q1",
+                "text": "Yes",
+                "note": 42
+            }),
+            Some(93),
+            "field note must be a string or null",
+        ),
+        (
+            json!({
+                "type": "answer",
+                "id": 94,
+                "mission": "m1",
+                "question": "q1",
+                "text": "Yes",
+                "note": ["a"]
+            }),
+            Some(94),
+            "field note must be a string or null",
+        ),
+    ] {
+        let err = ClientMessage::decode(&serde_json::to_vec(&bad).unwrap()).unwrap_err();
+        assert_eq!(err.id, expected_id, "{bad}");
+        assert_eq!(err.code, ErrorCode::BadRequest, "{bad}");
+        assert!(
+            err.message.contains(expected_substring),
+            "got {:?} for {bad}",
+            err.message
+        );
+    }
+
+    // Legacy RemoteResult omits `supports_remote_mission_extensions` and decodes as false.
+    let legacy_remote: crate::remote::RemoteResult =
+        serde_json::from_value(json!({"result": null, "features": ["feed", "answer"]})).unwrap();
+    assert!(!legacy_remote.supports_remote_mission_extensions);
+    assert!(serde_json::to_value(&legacy_remote)
+        .unwrap()
+        .get("supports_remote_mission_extensions")
+        .is_none());
 }
 
 #[test]
@@ -2974,4 +3166,150 @@ fn post_uploads_and_attachment_fetch_decode_and_reject_malformed_fields() {
         assert_eq!(err.id, expected_id);
         assert_eq!(err.code, ErrorCode::BadRequest);
     }
+}
+
+#[test]
+fn terminal_graphics_fixtures_negotiation_validation_and_redaction() {
+    let ClientMessage::Attach(opt_in) = decode("attach_graphics") else {
+        panic!("expected attach_graphics");
+    };
+    assert!(opt_in.wants_static_graphics());
+
+    let ClientMessage::Attach(declined) = decode("attach_graphics_none") else {
+        panic!("expected attach_graphics_none");
+    };
+    assert!(!declined.wants_static_graphics());
+
+    let ClientMessage::Attach(legacy) = decode("attach") else {
+        panic!("expected attach");
+    };
+    assert!(!legacy.wants_static_graphics());
+    assert!(legacy.graphics.is_none());
+
+    // Unknown future graphics mode string falls back safely to None on v1 hosts.
+    let future_mode = json!({
+        "type": "attach",
+        "id": 41,
+        "session": "s",
+        "cols": 80,
+        "rows": 24,
+        "control": "ifFree",
+        "history": null,
+        "graphics": "futureAnimated"
+    });
+    let ClientMessage::Attach(future_attach) =
+        ClientMessage::decode(&serde_json::to_vec(&future_mode).unwrap()).unwrap()
+    else {
+        panic!("expected attach");
+    };
+    assert!(!future_attach.wants_static_graphics());
+
+    // Non-string graphics value returns badRequest preserving request id.
+    let bad_graphics = json!({
+        "type": "attach",
+        "id": 42,
+        "session": "s",
+        "cols": 80,
+        "rows": 24,
+        "control": "ifFree",
+        "history": null,
+        "graphics": true
+    });
+    let err = ClientMessage::decode(&serde_json::to_vec(&bad_graphics).unwrap()).unwrap_err();
+    assert_eq!(err.id, Some(42));
+    assert_eq!(err.code, ErrorCode::BadRequest);
+
+    // Snapshot without graphics omits the field for legacy parity; snapshot_graphics enables it.
+    let HostMessage::Snapshot(plain_snap) = decode("snapshot") else {
+        panic!("expected snapshot");
+    };
+    assert!(!plain_snap.graphics);
+    assert!(serde_json::to_value(HostMessage::Snapshot(plain_snap))
+        .unwrap()
+        .get("graphics")
+        .is_none());
+
+    let HostMessage::Snapshot(gfx_snap) = decode("snapshot_graphics") else {
+        panic!("expected snapshot_graphics");
+    };
+    assert!(gfx_snap.graphics);
+
+    // Graphics image, chunked pair, place and delete fixtures round-trip and redact payload in Debug.
+    let HostMessage::Graphics(image_msg) = decode("graphics_image") else {
+        panic!("expected graphics_image");
+    };
+    assert_eq!(image_msg.screen, TerminalScreen::Primary);
+    assert!(!format!("{image_msg:?}").contains("iVBORw0KGgo"));
+    let TerminalGraphicsOp::Image {
+        image_id,
+        width,
+        height,
+        total_bytes,
+        data,
+        placement,
+        more,
+        ..
+    } = &image_msg.op
+    else {
+        panic!("expected image op");
+    };
+    assert_eq!(
+        (*image_id, *width, *height, *total_bytes, *more),
+        (49408, 1, 1, 70, false)
+    );
+    assert_eq!(data.0.len(), 70);
+    assert_eq!(
+        placement.as_ref().map(|p| (p.columns, p.rows)),
+        Some((6, 3))
+    );
+
+    let HostMessage::Graphics(part1) = decode("graphics_image_chunk_start") else {
+        panic!("expected chunk start");
+    };
+    let HostMessage::Graphics(part2) = decode("graphics_image_chunk_end") else {
+        panic!("expected chunk end");
+    };
+    let (
+        TerminalGraphicsOp::Image {
+            data: d1, more: m1, ..
+        },
+        TerminalGraphicsOp::Image {
+            data: d2,
+            more: m2,
+            offset: o2,
+            ..
+        },
+    ) = (&part1.op, &part2.op)
+    else {
+        panic!("expected chunked image ops");
+    };
+    assert!(*m1 && !*m2 && *o2 == 32);
+    let mut joined = d1.0.clone();
+    joined.extend_from_slice(&d2.0);
+    assert_eq!(joined, data.0);
+
+    let HostMessage::Graphics(place_msg) = decode("graphics_place") else {
+        panic!("expected graphics_place");
+    };
+    assert!(matches!(
+        place_msg.op,
+        TerminalGraphicsOp::Place {
+            image_id: 49408,
+            ..
+        }
+    ));
+
+    let HostMessage::Graphics(delete_msg) = decode("graphics_delete") else {
+        panic!("expected graphics_delete");
+    };
+    assert!(matches!(
+        delete_msg.op,
+        TerminalGraphicsOp::Delete {
+            selector: TerminalGraphicsDelete::ById {
+                image_id: 49408,
+                placement_id: 0,
+            },
+            free_data: true,
+        }
+    ));
 }

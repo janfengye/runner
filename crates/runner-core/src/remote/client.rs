@@ -95,6 +95,10 @@ pub const START_CHAT_PROMPT_UNSUPPORTED_ERROR: &str =
     "The remote computer requires a newer Runner version to start a chat with an initial prompt. Omit --prompt/--prompt-file or update Runner on that computer.";
 pub const CREATE_TAB_UNSUPPORTED_ERROR: &str =
     "The remote computer requires a newer Runner version to create a tab for a remote session launch. Update Runner on that computer.";
+pub const FEED_INCLUDE_ALL_UNSUPPORTED_ERROR: &str =
+    "The remote computer requires a newer Runner version to return the full mission feed or hidden event types. Update Runner on that computer.";
+pub const ANSWER_NOTE_UNSUPPORTED_ERROR: &str =
+    "The remote computer requires a newer Runner version to send an answer note. Omit --note/--note-file or update Runner on that computer.";
 pub const OUTGOING_TURNED_OFF_ERROR: &str =
     "Outgoing connections to this computer are turned off. Turn on a route in Remote access settings to reconnect.";
 pub const POST_ATTACHMENTS_UNSUPPORTED_ERROR: &str =
@@ -424,6 +428,7 @@ fn client_debug_keeps_snapshot_output_and_overview_bodies_private() {
     };
     let snapshot = TerminalSnapshot {
         graphics_owner: false,
+        remote_graphics: false,
         seq: 1,
         activity: None,
         format: Default::default(),
@@ -572,6 +577,10 @@ pub struct RemoteResult {
     /// remote session launch options (`initialPrompt` and `createTab`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_remote_session_launch: bool,
+    /// Set by local daemons whose companion decoder forwards `#1806`
+    /// remote mission CLI options (`FeedRequest.includeAll` and `AnswerRequest.note`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_remote_mission_extensions: bool,
 }
 impl std::fmt::Debug for RemoteResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

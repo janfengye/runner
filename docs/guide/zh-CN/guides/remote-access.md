@@ -32,6 +32,7 @@
 
 - **跨机切会话不切窗口：** 点击任意本地或远程会话行，即可在主工作区打开该标签页或任务，同时左侧边栏保持在 **所有电脑**。侧边栏数字快捷键（**⌘1**–**⌘9** / **Ctrl+1**–**Ctrl+9**）与点击 **所有电脑** 中对应可见行的目标一致，包括筛选后的行，以及空闲远程拆分标签页中当前聚焦的窗格（除非其他窗格需要关注）。远程窗格会在标题栏前缀主机名、在他人持有控制权时复用只读控制栏，并在底部同步显示该主机的每周用量，同时保持底部 **电脑** 按钮中性不着色，使其与单机远程窗口一目了然地区分开来。在 **所有电脑** 中，底部 **电脑** 弹层与 **⇧⌘H** / **Ctrl+Shift+H** 会勾选 **所有电脑**、在当前查看窗格所属主机旁标注 **当前查看（Viewing）**、实时显示各跟随主机的线路与延迟，并在远程主机行保留 **在新窗口中打开** 与 **···** 菜单。从 **所有电脑** 切换到 **项目** 或 **活动**（或按 **⌘.** / **Ctrl+.**）会始终回到 **本机**，而在 **电脑** 弹层或 **⇧⌘H** / **Ctrl+Shift+H** 中点选某台远程电脑则会进入该主机的单机远程窗口。
 - **在任意主机上新建标签页：** 点击侧边栏顶部 **+** 或按 **⌘N** / **Ctrl+N** 打开面向当前查看窗格所在主机的新建标签页（未打开远程窗格时回退到 **本机**），再点击启动器搜索框或任务目标栏右侧的 **主机** 选择器（或按 `Tab` 聚焦）即可随时切换到任意在线已配对电脑，自动加载该电脑的项目、角色与小队（并保留已输入的任务目标草稿）；也可以右键任意在线主机标题选择 **在 `<host>` 上新建标签页**。
+- **原地归档远程聊天：** 在任意可归档的远程聊天行（包括置顶行）上右键或打开 **⋯** 菜单，即可直接在 **所有电脑** 中选择 **归档**（拆分标签页为 **全部归档**），无需切换当前工作区。操作始终作用于该行所属电脑，与单机侧边栏一样遵循目标主机的能力、关联任务、抽屉终端及干净工作树清理提示，并保持停留在 **所有电脑**。
 - **主机菜单与自定义：** 右键已配对主机标题可 **将窗口切换到 `<host>`**、**在新窗口中打开**、直达 **线路与设置…** 或 **在“所有电脑”中隐藏**。可在 **设置 → 左侧边栏 → 所有电脑** 中通过 **电脑（Hosts）** 下拉菜单筛选显示的主机、开启跨主机 **置顶分区（Pinned section）** 或调整 **状态** 筛选。
 
 ## 接管与收回终端控制权
@@ -44,7 +45,7 @@
 - 远程连接处于重连中、已暂停或离线状态时，已缓存的窗格仍保持完全清晰可见，控制栏显示 **离线（Offline）** 并暂时禁用 **获取控制权**，直到连接恢复。
 - 当多个远程窗格或标签页在较慢网络上同时活跃时，Runner 会自动优先保障当前聚焦终端窗格的响应，保持其他可见分屏持续更新，并暂停隐藏后台标签页的实时终端输出（同时保留控制权租约、退出状态与 Shell 标题更新），切回该标签页时自动无感同步，无需额外配置。
 
-终端内的图片仅显示在运行会话的主机上，远程终端只显示文本。
+在兼容的主机与桌面端查看器之间，远程终端会自动在程序指定单元格中显示静态内联图片预览（例如 Codex 中粘贴照片后的预览以及直传 Kitty 图片），无需额外配置。动图以及依赖主机本地文件、临时文件或共享内存的图形仍保留在主机端；移动端以及旧版主机或客户端保持纯文本显示；图片不跨全新快照、超出原地恢复窗口的断线或退出主机持久化。
 
 ## 向远程终端粘贴图片和文件
 
@@ -75,7 +76,7 @@
 
 ## 通过 CLI 操作远程任务与会话
 
-完成电脑配对后，任务外的脚本与智能体可以使用 `runner node list`（别名 `runner nodes`）列出可访问节点，并用 `runner node show <node>` 查看远程电脑的项目、小队、角色与运行时。通过全局 `--node <node>` 标志（支持名称、指纹、唯一十六进制前缀或 `local`）可直接操作远程 `runner session start`（支持可选 `--prompt` / `--prompt-file`、`--worktree [--base]` 的直接聊天，或独立 `--shell` 终端）、`list`、`show`、`stop`、`resume`、`restart`、`archive [--with-missions]`、`rename`、`pin`、`unpin` 与 `fork`，以及远程 `runner mission list`、`show`、`start`、`add-role`、`remove-role`、`stop`、`resume`、`archive`、`link --chat <session>` 与 `unlink`。先用 `runner --node <node> session list --kind chat --project <project> --json` 发现主机上的已有聊天（或启动新聊天），再将其 ID 传给 `mission link`。已归档会话查询、`unarchive` 以及终端读写（`capture`、`send`、`send-key`）仅支持本机——详见[操作已配对的远程节点](drive-runner-from-agents.md#操作已配对的远程节点)。
+完成电脑配对后，任务外的脚本与智能体可以使用 `runner node list`（别名 `runner nodes`）列出可访问节点，并用 `runner node show <node>` 查看远程电脑的项目、小队、角色与运行时。通过全局 `--node <node>` 标志（支持名称、指纹、唯一十六进制前缀或 `local`）可直接操作远程 `runner session start`（支持可选 `--prompt` / `--prompt-file`、`--worktree [--base]` 的直接聊天，或独立 `--shell` 终端）、`list`、`show`、`stop`、`resume`、`restart`、`archive [--with-missions]`、`rename`、`pin`、`unpin` 与 `fork`，以及远程 `runner mission list`、`show`、`start`、`add-role`、`remove-role`、`stop`、`resume`、`archive`、`rename`、`pin`、`unpin`、`move`、`link --chat <session>`、`unlink`、`feed`（支持 `--limit`、`--types`、`--from`、`--all` 的最近一个有界窗口）、`dismiss-question`、`reopen-question` 与 `answer`（主机支持时可附带调用端 `--note` / `--note-file`）。先用 `runner --node <node> session list --kind chat --project <project> --json` 发现主机上的已有聊天（或启动新聊天），再将其 ID 传给 `mission link`。远程 `mission feed --watch`（`--follow`）、`--since`、`--oldest-first`，远程 `mission wait`、`msg post`，已归档会话查询、`unarchive` 以及终端读写（`capture`、`send`、`send-key`）仅支持本机——详见[操作已配对的远程节点](drive-runner-from-agents.md#操作已配对的远程节点)。
 
 如果 CLI 未收到远程修改的回复，请先按错误提示运行检查命令，再决定是否重复操作。重新连接不会重发写入请求。执行 `session archive --with-missions` 时，主机可能只完成了部分归档，因此请同时检查聊天和任务。
 
