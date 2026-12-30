@@ -11,12 +11,10 @@ use super::helpers::*;
 use super::*;
 #[cfg(test)]
 use crate::golden::config_home as capture_home;
-#[cfg(test)]
-use crate::golden::config_var_os as capture_var_os;
 #[cfg(not(test))]
 use runner_core::app_paths::home_dir as capture_home;
-#[cfg(not(test))]
-use std::env::var_os as capture_var_os;
+
+const CODEX_HOME_VAR: &str = "CODEX_HOME";
 
 fn capture_sessions_root(
     env: &std::collections::BTreeMap<String, String>,
@@ -36,7 +34,9 @@ fn probe_home(ctx: &ProbeContext<'_>) -> Option<PathBuf> {
         return codex_home_for_target(&env, ctx.cwd.map(Path::new), Some(wsl));
     }
     #[cfg(test)]
-    if !ctx.role_env.contains_key("CODEX_HOME") && crate::runtimes::test_home().is_none() {
+    if spawned_codex_home_for_os(ctx.role_env, cfg!(windows)).is_none()
+        && crate::runtimes::test_home().is_none()
+    {
         return None;
     }
     let env = ctx
@@ -65,20 +65,45 @@ pub(crate) fn codex_home_for_target(
     codex_home(env, cwd)
 }
 
-/// The Codex home a session spawned with `env` in `cwd` reads.
-fn codex_home(
+fn spawned_codex_home_for_os<'a>(
+    env: impl IntoIterator<Item = (&'a String, &'a String)>,
+    fold_case: bool,
+) -> Option<&'a str> {
+    env.into_iter()
+        .filter(|(name, _)| {
+            if fold_case {
+                name.eq_ignore_ascii_case(CODEX_HOME_VAR)
+            } else {
+                *name == CODEX_HOME_VAR
+            }
+        })
+        .max_by_key(|(name, _)| *name)
+        .map(|(_, value)| value.as_str())
+}
+
+fn inherited_codex_home() -> Option<std::ffi::OsString> {
+    #[cfg(not(test))]
+    let inherited = portable_pty::CommandBuilder::new("codex")
+        .get_env(CODEX_HOME_VAR)
+        .map(ToOwned::to_owned);
+    // Tests must not depend on the developer's own Codex home (#1159).
+    #[cfg(test)]
+    let inherited = crate::golden::injected_config_var(CODEX_HOME_VAR);
+    inherited
+}
+
+fn codex_home_for_os(
     env: &std::collections::BTreeMap<String, String>,
     cwd: Option<&Path>,
+    fold_case: bool,
 ) -> Option<PathBuf> {
-    let home = env
-        .get("CODEX_HOME")
-        .filter(|value| !value.trim().is_empty())
+    // An explicit key in `env` overwrites the inherited value even when empty/blank,
+    // so resolve the winning spawn value first before filtering blank values to default.
+    let home = spawned_codex_home_for_os(env, fold_case)
+        .map(std::ffi::OsString::from)
+        .or_else(inherited_codex_home)
+        .filter(|value| !value.to_string_lossy().trim().is_empty())
         .map(PathBuf::from)
-        .or_else(|| {
-            capture_var_os("CODEX_HOME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        })
         .or_else(|| capture_home().map(|home| home.join(".codex")))?;
     let home = if home.is_absolute() {
         home
@@ -88,6 +113,57 @@ fn codex_home(
             .join(home)
     };
     Some(home)
+}
+
+/// The Codex home a session spawned with `env` in `cwd` reads.
+fn codex_home(
+    env: &std::collections::BTreeMap<String, String>,
+    cwd: Option<&Path>,
+) -> Option<PathBuf> {
+    codex_home_for_os(env, cwd, cfg!(windows))
+}
+
+fn starts_trusted_for_os(
+    cwd: Option<&Path>,
+    args: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+    fold_case: bool,
+) -> bool {
+    !overrides_trust_lookup(args)
+        && cwd
+            .zip(codex_home_for_os(env, cwd, fold_case))
+            .is_some_and(|(cwd, home)| codex_trust::trust_decided(cwd, &home.join("config.toml")))
+}
+
+fn seed_trust_for_os(
+    session_id: &str,
+    cwd: Option<&Path>,
+    env: &std::collections::BTreeMap<String, String>,
+    fold_case: bool,
+) -> crate::error::Result<()> {
+    #[cfg(test)]
+    let Some(home) = crate::runtimes::test_home() else {
+        // SessionManager tests use mocked runtimes and must not mutate the developer's
+        // Codex config or auto-seed deliberately untrusted temp CODEX_HOME fixtures.
+        return Ok(());
+    };
+    #[cfg(not(test))]
+    let home = runner_core::app_paths::home_dir();
+    let Some(codex_home) = codex_home_for_os(env, cwd, fold_case) else {
+        return Err(crate::error::Error::msg(
+            "Codex home directory is not available",
+        ));
+    };
+    let config_path = codex_home.join("config.toml");
+    let hook_server = codex_trust::seed_hook_server_at(&config_path);
+    if let Some(cwd) = trust_cwd(session_id, Runtime::Codex, cwd) {
+        #[cfg(test)]
+        let broad_root_home = Some(home.as_path());
+        #[cfg(not(test))]
+        let broad_root_home = home.as_deref();
+        codex_trust::seed_project_trust_at_with_home(cwd, &config_path, broad_root_home)?;
+    }
+    hook_server
 }
 
 /// Whether `args` move Codex to another folder (`-C`/`--cd`) or override its project
@@ -237,6 +313,61 @@ fn codex_launch_env(unix: bool) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+fn startup_text(output: &str) -> String {
+    let mut plain = String::with_capacity(output.len());
+    let mut chars = output.char_indices();
+    while let Some((start, ch)) = chars.next() {
+        if ch != '\x1b' {
+            if matches!(ch, '\r' | '\n') || !ch.is_control() {
+                plain.push(ch);
+            }
+            continue;
+        }
+        let Some((_, escape)) = chars.next() else {
+            break;
+        };
+        match escape {
+            '[' => {
+                let Some((end, _)) = chars.find(|(_, c)| ('@'..='~').contains(c)) else {
+                    break;
+                };
+                let csi = &output[start + 2..=end];
+                // Teardown can return to column one without a newline. Inline cursor
+                // moves must keep a prompt prefix attached to its text.
+                if matches!(csi, "?1049l" | "?2004l" | "2J" | "2K" | "H" | "G" | "1G")
+                    || csi
+                        .strip_suffix(";1H")
+                        .is_some_and(|row| row.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    plain.push('\n');
+                }
+            }
+            ']' | 'P' | '_' | '^' | 'X' => {
+                let mut escaped = false;
+                for (_, c) in chars.by_ref() {
+                    if (escape == ']' && c == '\x07') || (escaped && c == '\\') {
+                        break;
+                    }
+                    escaped = c == '\x1b';
+                }
+            }
+            ' '..='/' => {
+                chars.find(|(_, c)| ('0'..='~').contains(c));
+            }
+            _ => {}
+        }
+    }
+    plain
+}
+
+pub(crate) fn workspace_connection_error(output: &str) -> Option<String> {
+    let plain = startup_text(output);
+    let line = plain.trim_end().rsplit(['\r', '\n']).next()?.trim_start();
+    let cause = line.strip_prefix("Error: account/read failed: ")?;
+    let cause = cause.strip_prefix("account/read failed: ").unwrap_or(cause);
+    (cause == "workspace routing discovery failed (code -32603)").then(|| line.to_owned())
+}
+
 pub struct Codex;
 impl RuntimeAdapter for Codex {
     fn skill_roots_with_env(
@@ -348,10 +479,7 @@ impl RuntimeAdapter for Codex {
         args: &[String],
         env: &std::collections::BTreeMap<String, String>,
     ) -> bool {
-        !overrides_trust_lookup(args)
-            && cwd.zip(codex_home(env, cwd)).is_some_and(|(cwd, home)| {
-                codex_trust::trust_decided(cwd, &home.join("config.toml"))
-            })
+        starts_trusted_for_os(cwd, args, env, cfg!(windows))
     }
     fn starts_trusted_for_target(
         &self,
@@ -399,13 +527,9 @@ impl RuntimeAdapter for Codex {
         cwd: Option<&Path>,
         _copilot_home: Option<&str>,
         _claude_config_dir: Option<&str>,
-        _env: &std::collections::BTreeMap<String, String>,
+        env: &std::collections::BTreeMap<String, String>,
     ) -> crate::error::Result<()> {
-        let hook_server = codex_trust::seed_hook_server();
-        if let Some(cwd) = trust_cwd(session_id, Runtime::Codex, cwd) {
-            codex_trust::seed_project_trust(cwd)?;
-        }
-        hook_server
+        seed_trust_for_os(session_id, cwd, env, cfg!(windows))
     }
     fn seed_trust_for_target(
         &self,
@@ -614,6 +738,56 @@ static MCP: McpConfig = McpConfig {
 #[cfg(test)]
 mod startup_error_tests {
     use super::*;
+    #[test]
+    fn workspace_error_keeps_only_the_final_codex_diagnostic() {
+        for prefix in [
+            "account/read failed: ",
+            "account/read failed: account/read failed: ",
+        ] {
+            let error = format!("Error: {prefix}workspace routing discovery failed (code -32603)");
+            let output = format!(
+                "\x1b[?1049h› private prompt\x1b[?1049l\x1b[?25h\x1b[31mError:\x1b[0m {prefix}workspace routing discovery failed (code -32603)\r\n\x1b]0;private title\x07"
+            );
+            assert_eq!(workspace_connection_error(&output).as_ref(), Some(&error));
+            let inline = format!("› private prompt\x1b[?2004l\x1b[?25h{error}\r\n\x1b[?1049l");
+            assert_eq!(workspace_connection_error(&inline).as_ref(), Some(&error));
+            for teardown in [
+                "\x1b[2K\x1b[1G",
+                "\x1b[2J\x1b[H",
+                "\x1b[2;1H",
+                "\x1b[?1049l\x1b8",
+                "\x1b[G\x1b(B",
+            ] {
+                let output = format!("old frame{teardown}{error}\x07\r\n\x1b>\x1b=");
+                assert_eq!(
+                    workspace_connection_error(&output).as_ref(),
+                    Some(&error),
+                    "{teardown:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_error_rejects_prompt_text_and_unrelated_failures() {
+        let diagnostic =
+            "Error: account/read failed: workspace routing discovery failed (code -32603)";
+        for other in [
+            format!("› explain {diagnostic}"),
+            format!("› \x1b[1;3H{diagnostic}"),
+            format!("{diagnostic}\r\nError: unrelated failure"),
+            format!("\x1b]0;{diagnostic}\x07"),
+            diagnostic.replace("account/read", "thread/read"),
+            diagnostic.replace("workspace routing discovery", "authentication"),
+            diagnostic.replace("-32603", "-32000"),
+            "network unavailable (code -32603)".into(),
+            "Error: workspace routing discovery failed (code -32603)".into(),
+            "Error loading config.toml: invalid type".into(),
+        ] {
+            assert_eq!(workspace_connection_error(&other), None, "{other:?}");
+        }
+    }
+
     #[test]
     fn config_failure_is_classified_but_normal_output_is_not() {
         let adapter = crate::runtimes::adapter(Runtime::Codex);
